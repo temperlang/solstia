@@ -1,0 +1,27 @@
+This library includes material from the following sources.
+
+==============================================================================
+Celvet
+==============================================================================
+
+src/values.temper.md, src/text.temper.md, and src/calendar.temper.md
+started from the timestamp, duration, and RFC 3339 code of Celvet
+(src/time.temper.md), a Temper library for CEL by the same authors,
+under the same license, Apache-2.0 OR MIT.
+
+==============================================================================
+Howard Hinnant's date algorithms
+==============================================================================
+
+The epoch-day conversions in src/calendar.temper.md (daysFromCivil and
+civilFromDays) follow Howard Hinnant's days_from_civil and
+civil_from_days, from "chrono-Compatible Low-Level Date Algorithms",
+which he placed in the public domain.
+
+==============================================================================
+Published examples
+==============================================================================
+
+src/text.temper.md checks the examples of RFC 3339 ("Date and Time on
+the Internet: Timestamps", G. Klyne and C. Newman, 2002), section 5.8.
+Only those values are used.
