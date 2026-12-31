@@ -41,8 +41,8 @@ Built and tested on all seven backends, plus Temper's interpreter, Lua
   nanos since the epoch, as protobuf's `Timestamp`), `Duration` (the
   same, one sign), `UtcOffset` (seconds, to ±23:59:59), `PlainTime`,
   `PlainDateTime`, and `OffsetDateTime`; each checked when made, with
-  arithmetic (instant ± duration, differences, duration sums), `compare`,
-  conversions between them, and JSON as their text.
+  arithmetic (instant ± duration, differences, duration sums), `compare`
+  and `equals`, conversions between them, and JSON as their text.
 - **Text** (`text.temper.md`): RFC 3339 and ISO 8601 for every type,
   extended and basic forms, `.` or `,` fractions to nanoseconds, `Z`
   and offsets with seconds, leap seconds read as :59, ISO 8601
@@ -54,13 +54,17 @@ Built and tested on all seven backends, plus Temper's interpreter, Lua
 
 ## Decisions
 
-1. **Years 1 to 9999.** std's `Date` is Python's `datetime.date` and
-   C#'s `DateTime` there, which have no year 0 or before, so a wider
-   range would give different answers by language. It's also
-   protobuf's `Timestamp` range, Celvet's, and RFC 3339's but for
-   year 0000. ISO 8601's expanded years (`+001985`) aren't read.
-2. **std's `Date` is the civil date**, not a class of Solstia's own, so
-   dates are the native ones std connects on each backend.
+1. **Vast time is the goal** (Tom, 2026-12-31): "even much further
+   into the past or future" than years 1 to 9999; bigints would be
+   ideal if Temper had them. Solstia's core types should serve
+   "modern calendaring or scientific needs, without having to jump
+   hoops", and efficiency still matters, so the design needs care.
+   std/temporal may choose differently. Phase 1 still has years 1 to
+   9999 (std's `Date`'s range on every backend, and protobuf's) until
+   Tom has read the design in [time-range](time-range.md).
+2. **std's `Date` is the civil date** for now, not a class of
+   Solstia's own; [time-range](time-range.md) proposes Solstia's own
+   `PlainDate` to reach past std's range.
 3. **Leap seconds:** second 60 reads as 59 with its fraction, as JS
    Temporal and java.time read it; Solstia's instants count none, and
    text never has 60 back. A leap second table comes with time scales
@@ -78,33 +82,55 @@ Built and tested on all seven backends, plus Temper's interpreter, Lua
 7. **Fractions:** written with as many digits as needed (JS Temporal's
    `auto`), or a fixed count cut toward zero; read with 1 to 9 digits,
    more is an error (Celvet, as cel-go, drops them).
-8. **Equality is `compare(a, b) == 0`** for now; value equality waits
-   for Temper's own design (`==` on classes).
+8. **Equality:** each value type has an `equals` method, true
+   exactly when `compare` gives 0 (an `OffsetDateTime` equals only the
+   same date-time at the same offset, as in java.time). Operators
+   (`==`) wait for Temper's value equality (Tom: "we can make equals
+   methods now and worry operators later"). In Java and C# they're
+   overloads, not overrides of `Object.equals`, so host hash maps
+   still key these by identity.
 9. **Names:** JS Temporal's (`Instant`, `PlainTime`, `PlainDateTime`)
    and java.time's where Temporal has none (`OffsetDateTime`,
    `UtcOffset` for `ZoneOffset`); amounts are plural (`seconds`,
    `nanos`, as protobuf) and civil fields singular (`hour`,
    `nanosecond`). Factories are `fromHours` and `fromFields`, since
    `of` isn't a usable method name in Temper.
+10. **Breaking changes are fine before 1.0** "if that makes things
+    cleaner" (Tom); details, such as how Solstia re-exports types std
+    adopts, can wait.
+11. **No host types in Solstia.** std/temporal "likely should"
+    connect its types to host ones in many cases; Solstia needn't, and
+    stays pure Temper with its own precision and range on every
+    backend.
+12. **Time zone tables:** how much history to bundle waits on size
+    estimates (Tom), now in [tz-size](tz-size.md); Solstia and std
+    may decide differently.
 
 ## Toward std/temporal
 
 Temper's plans for std/temporal (2026-12): every type ISO 8601 names,
 the current-date functions moved into a `Clock`, and a `TimeZone` that
-maps instants and date-times. Solstia prototypes the first two, so
-std can take them with little change:
+maps instants and date-times. Solstia prototypes the first two, but
+it may part ways with std where their goals differ (Tom, 2026-12-31):
 
-- **What std could adopt as is:** `Instant`, `Duration`, `UtcOffset`,
-  `PlainTime`, `PlainDateTime`, `OffsetDateTime`, `Clock`,
+- **Where they may split:** range (Solstia vast, std perhaps the
+  hosts' years 1 to 9999), host types (std connected, Solstia pure),
+  and time zone data (bundled tables in Solstia, perhaps host
+  databases or a smaller table in std). Solstia may break its API to
+  stay clean, so std taking its types is a starting point, not a
+  promise of identical classes.
+- **What std could adopt with little change:** `Instant`, `Duration`,
+  `UtcOffset`, `PlainTime`, `PlainDateTime`, `OffsetDateTime`, `Clock`,
   `FixedClock`, the system clock, `SolstiaError` (as std's
   `TemporalError`), and RFC 3339 / ISO 8601 parsing and formatting.
 - **Kept easy to move:** immutable classes, public fields only, no
   subclassing, no caches; each `toString` and JSON is the ISO 8601
   text, so stored data survives a move; behavior in methods that use
   only public fields and in plain functions. A move is: copy the
-  classes into std, connect them to host types where that pays
-  (`java.time.Instant`, `datetime`, `DateTimeOffset`, Temporal), and
-  have Solstia import them.
+  classes into std and connect them to host types where that pays
+  (`java.time.Instant`, `datetime`, `DateTimeOffset`, Temporal). If
+  std's range or precision ends up narrower, Solstia keeps its own
+  types and converts.
 - **What it found for std:** `Date`'s year range differs by
   backend; `today()` has no offset (Solstia's `Clock.today(offset)`);
   `dayOfWeek`'s doc table calls 3 Monday; and `yearsBetween`'s
@@ -128,7 +154,7 @@ std can take them with little change:
    at month ends, differences, ISO week dates, ordinal dates,
    year-months and month-days, intervals, locale-free format patterns.
 4. **Time scales.** The leap second table (with its expiry), TAI, TT,
-   GPS, Julian dates.
+   GPS, exact Julian dates (scoped in [time-range](time-range.md#scientific-time)).
 5. **Recurrence.** RFC 5545 RRULE with EXDATE and RDATE; iCalendar
    files in a library of their own.
 
@@ -140,15 +166,8 @@ and mutable date types.
 
 ## Open questions
 
-1. **Re-export:** when std adopts the types, can Solstia re-export
-   them, or do users change imports (fine while beta)?
-2. **Years before 1:** if std settles on a wider `Date` range on every
-   backend, should Solstia widen to -9999 (with expanded years in
-   text)?
-3. **Equality:** `equals` methods now, or wait for Temper's value
-   equality?
-4. **Host types:** should a later std connect `Instant` to each host's
-   instant (`java.time.Instant`, `datetime`), given Python's and
-   JavaScript's lower precision?
-5. **Tz table size** per backend, and full history or since 1970 by
-   default (phase 2).
+1. **Vast time:** take [time-range](time-range.md)'s recommendation
+   (years ±999,999,999 over Solstia's own `PlainDate`, instants as
+   now) before phase 2?
+2. **Zone data by default:** [tz-size](tz-size.md) recommends full
+   history in Solstia; which default suits std?

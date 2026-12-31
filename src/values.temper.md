@@ -123,6 +123,9 @@ with no leap seconds. Text is RFC 3339 in UTC:
       /** -1, 0, or 1 as `a` is before, the same as, or after `b`. */
       public static compare(a: Instant, b: Instant): Int { compareParts(a.seconds, a.nanos, b.seconds, b.nanos) }
 
+      /** The same point: `compare(this, other) == 0`. */
+      public equals(other: Instant): Boolean { seconds == other.seconds && nanos == other.nanos }
+
       public toString(): String { instantText(seconds, nanos, defaultOptions) }
 
       public encodeToJson(p: JsonProducer): Void { p.stringValue(toString()); }
@@ -222,6 +225,9 @@ sign as ISO 8601-2 and JS Temporal do: `PT1H30M`, `-PT0.5S`, `PT0S`.
 
       public static compare(a: Duration, b: Duration): Int { compareParts(a.seconds, a.nanos, b.seconds, b.nanos) }
 
+      /** The same length: `compare(this, other) == 0`. */
+      public equals(other: Duration): Boolean { seconds == other.seconds && nanos == other.nanos }
+
       public toString(): String { durationText(seconds, nanos) }
 
       public encodeToJson(p: JsonProducer): Void { p.stringValue(toString()); }
@@ -265,6 +271,8 @@ database has such offsets before 1972), and `+00:00` for UTC.
       }
 
       public static compare(a: UtcOffset, b: UtcOffset): Int { compareInts(a.seconds, b.seconds) }
+
+      public equals(other: UtcOffset): Boolean { seconds == other.seconds }
 
       public toString(): String { offsetText(seconds, false) }
 
@@ -331,6 +339,10 @@ A time of day with no date or offset: `hour` 0 to 23, `minute` and
         compareParts(secondOfDay(a).toInt64(), a.nanosecond, secondOfDay(b).toInt64(), b.nanosecond)
       }
 
+      public equals(other: PlainTime): Boolean {
+        hour == other.hour && minute == other.minute && second == other.second && nanosecond == other.nanosecond
+      }
+
       public toString(): String { plainTimeText(hour, minute, second, nanosecond, defaultOptions) }
 
       public encodeToJson(p: JsonProducer): Void { p.stringValue(toString()); }
@@ -385,6 +397,8 @@ shows it: `2026-12-30T09:30:00`.
         if (dates != 0) { dates } else { PlainTime.compare(a.time, b.time) }
       }
 
+      public equals(other: PlainDateTime): Boolean { compareDates(date, other.date) == 0 && time.equals(other.time) }
+
       public toString(): String { plainDateTimeText(date, time, defaultOptions) }
 
       public encodeToJson(p: JsonProducer): Void { p.stringValue(toString()); }
@@ -430,6 +444,9 @@ A date-time and its offset from UTC, as RFC 3339 writes a moment:
         let instants = compareParts(epochSecondsOf(a), a.dateTime.time.nanosecond, epochSecondsOf(b), b.dateTime.time.nanosecond);
         if (instants != 0) { instants } else { PlainDateTime.compare(a.dateTime, b.dateTime) }
       }
+
+      /** The same date-time and offset, as `compare` gives 0: the same instant at another offset isn't equal. */
+      public equals(other: OffsetDateTime): Boolean { dateTime.equals(other.dateTime) && offset.equals(other.offset) }
 
       public toString(): String { offsetDateTimeText(dateTime, offset, defaultOptions) }
 
@@ -617,4 +634,33 @@ An offset date-time is an instant and the offset it was seen at; RFC
       assert(message { try past.toInstant() } == "instant out of range: years 1 to 9999");
       let before = (PlainDateTime.fromFields(1, 1, 1) orelse panic()).atOffset(east);
       assert(message { try before.toInstant() } == "instant out of range: years 1 to 9999");
+    }
+
+Each type's `equals` agrees with its `compare`: equal exactly when
+`compare` gives 0. An offset date-time equals only the same date-time
+at the same offset, as in java.time, not the same instant elsewhere.
+
+    test("equality") {
+      assert(instant(7i64, 7).equals(instant(7i64, 7)));
+      assert(!instant(7i64, 7).equals(instant(7i64, 8)));
+      assert(!instant(7i64, 7).equals(instant(8i64, 7)));
+      assert(duration(-1i64, -5).equals(duration(-1i64, -5)));
+      assert(!duration(-1i64, -5).equals(duration(-1i64)));
+      assert(!duration(1i64).equals(duration(-1i64)));
+      assert((UtcOffset.fromHours(1) orelse panic()).equals(new UtcOffset(3600) orelse panic()));
+      assert(!UtcOffset.utc.equals(new UtcOffset(1) orelse panic()));
+      let t = new PlainTime(9, 30, 0, 1) orelse panic();
+      assert(t.equals(new PlainTime(9, 30, 0, 1) orelse panic()));
+      assert(!t.equals(new PlainTime(9, 30) orelse panic()));
+      assert(!t.equals(new PlainTime(9, 31, 0, 1) orelse panic()));
+      let dt = PlainDateTime.fromFields(2026, 12, 31, 9, 30) orelse panic();
+      assert(dt.equals(PlainDateTime.fromFields(2026, 12, 31, 9, 30) orelse panic()));
+      assert(!dt.equals(PlainDateTime.fromFields(2026, 12, 30, 9, 30) orelse panic()));
+      assert(!dt.equals(PlainDateTime.fromFields(2026, 12, 31, 9, 30, 1) orelse panic()));
+      let utc = (PlainDateTime.fromFields(1996, 12, 20, 0, 39, 57) orelse panic()).atOffset(UtcOffset.utc);
+      let pst = (PlainDateTime.fromFields(1996, 12, 19, 16, 39, 57) orelse panic()).atOffset(UtcOffset.fromHours(-8) orelse panic());
+      assert((utc.toInstant() orelse panic()).equals(pst.toInstant() orelse panic()));
+      assert(!utc.equals(pst) && !pst.equals(utc));
+      assert(pst.equals((PlainDateTime.fromFields(1996, 12, 19, 16, 39, 57) orelse panic()).atOffset(new UtcOffset(-28800) orelse panic())));
+      assert(!utc.equals(dt.atOffset(UtcOffset.utc)));
     }

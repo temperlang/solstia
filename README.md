@@ -15,7 +15,8 @@ including a fixed one for tests. Time zones come next. Solstia stays
 beta until Temper's translations reach 1.0, and the API will change.
 
 Solstia is also a proving ground for Temper's std/temporal: its value
-types are shaped so std can adopt them as they are (see
+types are shaped so std can adopt them with little change, though the
+two may part ways on range, host types, and zone data (see
 [the plan](docs/plan.md#toward-stdtemporal)).
 
 ## Example
@@ -38,6 +39,7 @@ formatInstant(i, { basic: true, digits: 3 });   // "19961220T003957.000Z"
 let later = try i.plus(try parseDuration("PT1H30M0.5S"));
 later.toString();             // "1996-12-20T02:09:57.5Z"
 i.until(later).toString();    // "PT1H30M0.5S"
+later.equals(i);              // false, as Instant.compare says
 
 // Leap seconds read as :59, and errors say where.
 (try parseInstant("1990-12-31T23:59:60Z")).toString();  // "1990-12-31T23:59:59Z"
