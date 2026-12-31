@@ -34,17 +34,21 @@ gateway.
 Built and tested on all seven backends, plus Temper's interpreter, Lua
 5.1, and LuaJIT:
 
-- **Calendar** (`calendar.temper.md`): proleptic Gregorian leap years,
-  month lengths, and epoch days both ways (Hinnant's algorithms), over
-  std's `Date`.
+- **Calendar** (`calendar.temper.md`): Solstia's own `PlainDate`,
+  converting to and from std's `Date`; proleptic Gregorian leap years,
+  month lengths, and epoch days both ways (Hinnant's algorithms), with
+  astronomical years from -100 billion to +100 billion (see
+  [vast time](time-range.md)).
 - **Values** (`values.temper.md`): `Instant` (Int64 seconds and Int
-  nanos since the epoch, as protobuf's `Timestamp`), `Duration` (the
-  same, one sign), `UtcOffset` (seconds, to ±23:59:59), `PlainTime`,
+  nanos since the epoch, as protobuf's `Timestamp`, over the same
+  years, exact to the nanosecond), `Duration` (the same, one sign, up
+  to the whole range), `UtcOffset` (seconds, to ±23:59:59), `PlainTime`,
   `PlainDateTime`, and `OffsetDateTime`; each checked when made, with
   arithmetic (instant ± duration, differences, duration sums), `compare`
   and `equals`, conversions between them, and JSON as their text.
 - **Text** (`text.temper.md`): RFC 3339 and ISO 8601 for every type,
-  extended and basic forms, `.` or `,` fractions to nanoseconds, `Z`
+  extended and basic forms, ISO 8601's expanded years (`+010000`,
+  `-000044`), `.` or `,` fractions to nanoseconds, `Z`
   and offsets with seconds, leap seconds read as :59, ISO 8601
   durations in hours, minutes, and seconds; formatting with the basic
   form and fixed digits as options.
@@ -54,21 +58,30 @@ Built and tested on all seven backends, plus Temper's interpreter, Lua
 
 ## Decisions
 
-1. **Vast time is the goal** (Tom, 2026-12-31): "even much further
-   into the past or future" than years 1 to 9999; bigints would be
-   ideal if Temper had them. Solstia's core types should serve
-   "modern calendaring or scientific needs, without having to jump
-   hoops", and efficiency still matters, so the design needs care.
-   std/temporal may choose differently. Phase 1 still has years 1 to
-   9999 (std's `Date`'s range on every backend, and protobuf's) until
-   Tom has read the design in [time-range](time-range.md).
-2. **std's `Date` is the civil date** for now, not a class of
-   Solstia's own; [time-range](time-range.md) proposes Solstia's own
-   `PlainDate` to reach past std's range.
+1. **Vast time** (Tom, 2026-12-31): "even much further into the past
+   or future" than years 1 to 9999, for "modern calendaring or
+   scientific needs, without having to jump hoops", and efficient.
+   The range must hold the history of the universe, with no sudden
+   loss of precision for "things that actually exist in time". Built
+   before phase 2: years -100 billion to +100 billion in every type,
+   `Int64` years, epoch days, and seconds, exact to the nanosecond,
+   with clear range errors past the ends and no wrapping. Int64 is
+   enough (±292 billion years of nanoseconds); no big integers. The
+   numbers and costs are in [vast time](time-range.md). std/temporal
+   may choose differently.
+2. **Solstia's own `PlainDate`** is the civil date (Temporal's name),
+   since std's `Date` holds only years 1 to 9999 on Python and C#;
+   `PlainDate.fromDate` and `toDate` convert, and `toDate` throws
+   outside years 1 to 9999 on every backend. Years are astronomical
+   (0 is 1 BCE) and written in ISO 8601's expanded form outside 0 to
+   9999.
 3. **Leap seconds:** second 60 reads as 59 with its fraction, as JS
    Temporal and java.time read it; Solstia's instants count none, and
-   text never has 60 back. A leap second table comes with time scales
-   (phase 4).
+   text never has 60 back. Leap seconds, both signs, are wanted later,
+   even for modern uses (Tom): UTC with leap seconds as a time scale
+   of its own, the same `Int64` seconds and nanos, with a leap second
+   table and 23:59:60 in its text (see
+   [vast time](time-range.md#scientific-time-and-leap-seconds)).
 4. **`-00:00` reads as UTC**; RFC 3339's "local offset unknown" isn't
    kept, as in java.time.
 5. **One form per value:** a date's form, extended or basic, is its
@@ -102,9 +115,11 @@ Built and tested on all seven backends, plus Temper's interpreter, Lua
     connect its types to host ones in many cases; Solstia needn't, and
     stays pure Temper with its own precision and range on every
     backend.
-12. **Time zone tables:** how much history to bundle waits on size
-    estimates (Tom), now in [tz-size](tz-size.md); Solstia and std
-    may decide differently.
+12. **Time zone tables** (Tom, 2026-12-31): Solstia bundles the full
+    tz history, all zones and links, about 115 KB (see
+    [tz-size](tz-size.md)). std likely shouldn't, since it wants small
+    JS by default: host databases where there are any, and a smaller
+    table, if any, where not.
 
 ## Toward std/temporal
 
@@ -113,13 +128,15 @@ the current-date functions moved into a `Clock`, and a `TimeZone` that
 maps instants and date-times. Solstia prototypes the first two, but
 it may part ways with std where their goals differ (Tom, 2026-12-31):
 
-- **Where they may split:** range (Solstia vast, std perhaps the
-  hosts' years 1 to 9999), host types (std connected, Solstia pure),
-  and time zone data (bundled tables in Solstia, perhaps host
-  databases or a smaller table in std). Solstia may break its API to
+- **Where they split:** range (Solstia's years ±100 billion over its
+  own `PlainDate`; std perhaps the hosts' years 1 to 9999 over its
+  `Date`), host types (std connected, Solstia pure), and time zone
+  data (Solstia's full bundled tables; std likely host databases, to
+  keep its JS small). Solstia may break its API to
   stay clean, so std taking its types is a starting point, not a
   promise of identical classes.
-- **What std could adopt with little change:** `Instant`, `Duration`,
+- **What std could adopt with little change:** `PlainDate` (or its
+  shape, on std's `Date`), `Instant`, `Duration`,
   `UtcOffset`, `PlainTime`, `PlainDateTime`, `OffsetDateTime`, `Clock`,
   `FixedClock`, the system clock, `SolstiaError` (as std's
   `TemporalError`), and RFC 3339 / ISO 8601 parsing and formatting.
@@ -153,8 +170,9 @@ it may part ways with std where their goals differ (Tom, 2026-12-31):
 3. **Calendar arithmetic.** Periods (`P1Y2M3D`), constrain or reject
    at month ends, differences, ISO week dates, ordinal dates,
    year-months and month-days, intervals, locale-free format patterns.
-4. **Time scales.** The leap second table (with its expiry), TAI, TT,
-   GPS, exact Julian dates (scoped in [time-range](time-range.md#scientific-time)).
+4. **Time scales.** The leap second table (with its expiry, and both
+   signs), UTC with leap seconds, TAI, TT, GPS, exact Julian dates
+   (scoped in [vast time](time-range.md#scientific-time-and-leap-seconds)).
 5. **Recurrence.** RFC 5545 RRULE with EXDATE and RDATE; iCalendar
    files in a library of their own.
 
@@ -166,8 +184,5 @@ and mutable date types.
 
 ## Open questions
 
-1. **Vast time:** take [time-range](time-range.md)'s recommendation
-   (years ±999,999,999 over Solstia's own `PlainDate`, instants as
-   now) before phase 2?
-2. **Zone data by default:** [tz-size](tz-size.md) recommends full
-   history in Solstia; which default suits std?
+None now: vast time and zone data are decided (decisions 1, 2, and
+12).

@@ -5,16 +5,18 @@ type's `toString()` and JSON are its text in the extended form with as
 many fraction digits as it needs; `format…` functions take
 `TextOptions` for the basic form and a fixed number of digits.
 
-    let { Date } = import("std/temporal");
-
 ## What's read
 
 Every parser reads one whole value: no spaces around it, and nothing
 after it.
 
-- **Dates:** extended `1985-04-12` or basic `19850412`, years `0001`
-  to `9999` (see [the calendar](calendar.temper.md) for why not `0000`).
-  ISO 8601's expanded years (`+001985`) aren't read.
+- **Dates:** extended `1985-04-12` or basic `19850412`, years `0000`
+  to `9999` in four digits; other years, to ±100,000,000,000, in
+  ISO 8601's expanded form, a sign and 6 to 12 digits:
+  `+010000-01-01`, `-000044-03-15`, `-0000440315`. The sign also reads
+  with years 0 to 9999 (`+002026-12-31`), but `-000000` is an error,
+  as in JS Temporal; java.time's `+10000` and `-0001` aren't read.
+  Years are astronomical: 0 is 1 BCE (see [the calendar](calendar.temper.md)).
 - **Times:** extended `23:20`, `23:20:50`, or `23:20:50.52`, or basic
   `2320`, `232050`, or `232050.52`: seconds may be left out (they're
   0), and hours alone aren't read. A fraction has `.` or `,` and 1 to 9
@@ -57,7 +59,7 @@ exactly that many, cut toward zero, as JS Temporal's
 
     export let parseInstant(text: String): Instant throws SolstiaError {
       let value = try parseOffsetDateTime(text);
-      value.toInstant() orelse throw textError("instant out of range: years 1 to 9999", 0)
+      value.toInstant() orelse throw textError("instant out of range: years -100000000000 to 100000000000", 0)
     }
 
     export let parseOffsetDateTime(text: String): OffsetDateTime throws SolstiaError {
@@ -76,7 +78,7 @@ exactly that many, cut toward zero, as JS Temporal's
       dateTime
     }
 
-    export let parsePlainDate(text: String): Date throws SolstiaError {
+    export let parsePlainDate(text: String): PlainDate throws SolstiaError {
       let r = new Reader(text);
       let date = try readDate(r);
       try readEnd(r);
@@ -123,8 +125,8 @@ exactly that many, cut toward zero, as JS Temporal's
         var whole = 0i64;
         var tooBig = false;
         while (r.at < c.length && isDigit(c[r.at])) {
-          // Past 10^15 of any unit is past the range.
-          if (whole < 1_000_000_000_000_000i64) { whole = whole * 10i64 + (c[r.at] - char'0').toInt64(); } else { tooBig = true; }
+          // Past Int64's end, or near it, is past the range.
+          if (whole < 922_337_203_685_477_580i64) { whole = whole * 10i64 + (c[r.at] - char'0').toInt64(); } else { tooBig = true; }
           r.at += 1;
         }
         let fractionStart = r.at;
@@ -146,9 +148,8 @@ exactly that many, cut toward zero, as JS Temporal's
         lastUnit = unit;
         r.at += 1;
         let perUnit = if (unit == 3) { 3600i64 } else if (unit == 2) { 60i64 } else { 1i64 };
-        if (tooBig) { throw durationTextRange(); }
+        if (tooBig || whole > (maxDurationSeconds - seconds) / perUnit orelse panic()) { throw durationTextRange(); }
         seconds += whole * perUnit;
-        if (seconds > maxDurationSeconds) { throw durationTextRange(); }
         nanos = fraction;
       }
       try readEnd(r);
@@ -157,7 +158,7 @@ exactly that many, cut toward zero, as JS Temporal's
     }
 
     let durationTextRange(): InvalidTimeText {
-      textError("duration out of range: the span of years 1 to 9999", 0)
+      textError("duration out of range: the span of years -100000000000 to 100000000000", 0)
     }
 
 ### Reading
@@ -237,10 +238,9 @@ offset alone.
     let extendedForm = 1;
     let basicForm = 2;
 
-    let readDate(r: Reader): Date throws SolstiaError {
-      let yearStart = r.at;
-      let year = try readDigits(r, 4);
-      if (year < minYear) { throw textError("year out of range: 0001 to 9999", yearStart); }
+    let readDate(r: Reader): PlainDate throws SolstiaError {
+      let signed = r.at < r.cps.length && (r.cps[r.at] == char'+' || r.cps[r.at] == char'-');
+      let year = if (signed) { try readExpandedYear(r) } else { (try readDigits(r, 4)).toInt64() };
       let extended = r.at < r.cps.length && r.cps[r.at] == char'-';
       r.basic = !extended;
       if (extended) { r.at += 1; }
@@ -254,7 +254,30 @@ offset alone.
       if (day < 1 || day > days) {
         throw textError("day out of range for ${yearText(year)}-${twoDigits(month)}: 01 to ${days.toString()}", dayStart);
       }
-      new Date(year, month, day) orelse panic()
+      new PlainDate(year, month, day) orelse panic()
+    }
+
+A sign and 6 to 12 digits: in the extended form, all the digits before
+`-`; in the basic form, all but the month's and day's four.
+
+    let readExpandedYear(r: Reader): Int64 throws SolstiaError {
+      let c = r.cps;
+      let signAt = r.at;
+      let negative = c[r.at] == char'-';
+      r.at += 1;
+      let start = r.at;
+      var end = start;
+      while (end < c.length && isDigit(c[end])) { end += 1; }
+      let count = if (end < c.length && c[end] == char'-') { end - start } else { end - start - 4 };
+      if (count < 6 || count > 12) { throw textError("expected 6 to 12 year digits", start); }
+      var year = 0i64;
+      while (r.at < start + count) {
+        year = year * 10i64 + (c[r.at] - char'0').toInt64();
+        r.at += 1;
+      }
+      if (year > maxYear) { throw textError("year out of range: -100000000000 to +100000000000", signAt); }
+      if (negative && year == 0i64) { throw textError("year 0 is 0000 or +000000, not -000000", signAt); }
+      if (negative) { -year } else { year }
     }
 
     let expect(r: Reader, c: Int, name: String): Void throws SolstiaError {
@@ -270,7 +293,7 @@ offset alone.
       }
       r.at += 1;
       let time = try readTime(r, if (r.basic) { basicForm } else { extendedForm });
-      new PlainDateTime(date, time) orelse panic()
+      new PlainDateTime(date, time)
     }
 
 Hours and minutes, then maybe seconds and a fraction; second 60 is 59.
@@ -363,10 +386,8 @@ Hours and minutes, then maybe seconds and a fraction; second 60 is 59.
       plainDateTimeText(value.date, value.time, options)
     }
 
-    export let formatPlainDate(date: Date, options: TextOptions = defaultOptions): String {
-      let out = new StringBuilder();
-      appendDate(out, date, options.basic);
-      out.toString()
+    export let formatPlainDate(date: PlainDate, options: TextOptions = defaultOptions): String {
+      plainDateText(date.year, date.month, date.day, options.basic)
     }
 
     export let formatPlainTime(time: PlainTime, options: TextOptions = defaultOptions): String {
@@ -387,7 +408,7 @@ adapters' `encodeToJson` must be.
       let days = floorDivide64(seconds, secondsPerDay64);
       let secondOfDay = (seconds - days * secondsPerDay64).toInt32() orelse panic();
       let out = new StringBuilder();
-      appendDate(out, civilFromDays(days.toInt32() orelse panic()), options.basic);
+      appendDate(out, civilFromDays(days), options.basic);
       out.append("T");
       appendTime(out, secondOfDay / 3600, secondOfDay / 60 % 60, secondOfDay % 60, nanos, options);
       out.append("Z");
@@ -401,7 +422,13 @@ adapters' `encodeToJson` must be.
       out.toString()
     }
 
-    let plainDateTimeText(date: Date, time: PlainTime, options: TextOptions): String {
+    let plainDateText(year: Int64, month: Int, day: Int, basic: Boolean): String {
+      let out = new StringBuilder();
+      appendYearMonthDay(out, year, month, day, basic);
+      out.toString()
+    }
+
+    let plainDateTimeText(date: PlainDate, time: PlainTime, options: TextOptions): String {
       let out = new StringBuilder();
       appendDateTime(out, date, time, options);
       out.toString()
@@ -440,17 +467,22 @@ adapters' `encodeToJson` must be.
 
 ### Writing
 
-Years in four digits; those outside 0 to 9999, which std's `Date` can
-hold on some backends, with a sign and six, ISO 8601's expanded form.
+Years 0 to 9999 in four digits, and others in ISO 8601's expanded
+form: a sign and at least six digits.
 
-    let yearText(year: Int): String {
+    let yearText(year: Int64): String {
+      if (year >= 0i64 && year <= 9999i64) { return fourDigits(year.toInt32() orelse panic()); }
+      let digits = (if (year < 0i64) { -year } else { year }).toString();
       let out = new StringBuilder();
-      if (year < 0 || year > 9999) {
-        out.append(if (year < 0) { "-" } else { "+" });
-        pad(out, if (year < 0) { -year } else { year }, 6);
-      } else {
-        pad(out, year, 4);
-      }
+      out.append(if (year < 0i64) { "-" } else { "+" });
+      for (var i = digits.countBetween(String.begin, digits.end); i < 6; i += 1) { out.append("0"); }
+      out.append(digits);
+      out.toString()
+    }
+
+    let fourDigits(n: Int): String {
+      let out = new StringBuilder();
+      pad(out, n, 4);
       out.toString()
     }
 
@@ -466,15 +498,19 @@ hold on some backends, with a sign and six, ISO 8601's expanded form.
       out.append(digits);
     }
 
-    let appendDate(out: StringBuilder, date: Date, basic: Boolean): Void {
-      out.append(yearText(date.year));
-      if (!basic) { out.append("-"); }
-      pad(out, date.month, 2);
-      if (!basic) { out.append("-"); }
-      pad(out, date.day, 2);
+    let appendDate(out: StringBuilder, date: PlainDate, basic: Boolean): Void {
+      appendYearMonthDay(out, date.year, date.month, date.day, basic);
     }
 
-    let appendDateTime(out: StringBuilder, date: Date, time: PlainTime, options: TextOptions): Void {
+    let appendYearMonthDay(out: StringBuilder, year: Int64, month: Int, day: Int, basic: Boolean): Void {
+      out.append(yearText(year));
+      if (!basic) { out.append("-"); }
+      pad(out, month, 2);
+      if (!basic) { out.append("-"); }
+      pad(out, day, 2);
+    }
+
+    let appendDateTime(out: StringBuilder, date: PlainDate, time: PlainTime, options: TextOptions): Void {
       appendDate(out, date, options.basic);
       out.append("T");
       appendTime(out, time.hour, time.minute, time.second, time.nanosecond, options);
@@ -594,7 +630,7 @@ years. The examples are those ISO 8601:2004 uses throughout (April 12,
       assert((parsePlainDate("1985-04-12") orelse panic()).toString() == "1985-04-12");
       assert((parsePlainDate("19850412") orelse panic()).toString() == "1985-04-12");
       let first = parsePlainDate("0001-01-01") orelse panic();
-      assert(first.year == 1 && first.month == 1 && first.day == 1);
+      assert(first.year == 1i64 && first.month == 1 && first.day == 1);
       assert((parsePlainDate("0004-02-29") orelse panic()).day == 29);
       assert((parsePlainTime("23:20:50.52") orelse panic()).toString() == "23:20:50.52");
       assert((parsePlainTime("232050,52") orelse panic()).toString() == "23:20:50.52");
@@ -634,6 +670,11 @@ years. The examples are those ISO 8601:2004 uses throughout (April 12,
       assert(durationTextParts("PT315537897599.999999999S") == "315537897599 999999999");
       assert(durationTextParts("-PT315537897599.999999999S") == "-315537897599 -999999999");
       assert(durationTextParts("PT87649415H59M59.999999999S") == "315537897599 999999999");
+      assert(durationTextParts("PT6311390400031622399.999999999S") == "6311390400031622399 999999999");
+      assert(durationTextParts("-PT6311390400031622399.999999999S") == "-6311390400031622399 -999999999");
+      assert(durationTextParts("PT1753164000008783H") == "6311390400031618800 0");
+      assert(durationTextParts("PT1753164000008783H59M59.999999999S") == "6311390400031622399 999999999");
+      assert((parseDuration("PT6311390400031622399.999999999S") orelse panic()).toString() == "PT1753164000008783H59M59.999999999S");
       assert((Duration.ofMilliseconds(90_000i64) orelse panic()).toString() == "PT1M30S");
       assert((parseDuration("PT3723.5S") orelse panic()).toString() == "PT1H2M3.5S");
       assert((parseDuration("-PT0.5S") orelse panic()).toString() == "-PT0.5S");
@@ -659,9 +700,50 @@ years. The examples are those ISO 8601:2004 uses throughout (April 12,
       assert(errorOf { try parseDuration("PT0.1234567891S") } == "at most 9 fraction digits at 13");
       assert(errorOf { try parseDuration("pt1s") } == "expected 'P' at 0");
       assert(errorOf { try parseDuration("PT1S ") } == "unexpected text at 4");
-      assert(errorOf { try parseDuration("PT87649417H") } == "duration out of range: the span of years 1 to 9999 at 0");
-      assert(errorOf { try parseDuration("PT315537897600S") } == "duration out of range: the span of years 1 to 9999 at 0");
-      assert(errorOf { try parseDuration("PT99999999999999999999H") } == "duration out of range: the span of years 1 to 9999 at 0");
+      assert(errorOf { try parseDuration("PT1753164000008784H") } == "duration out of range: the span of years -100000000000 to 100000000000 at 0");
+      assert(errorOf { try parseDuration("PT6311390400031622400S") } == "duration out of range: the span of years -100000000000 to 100000000000 at 0");
+      assert(errorOf { try parseDuration("-PT6311390400031622400S") } == "duration out of range: the span of years -100000000000 to 100000000000 at 0");
+      assert(errorOf { try parseDuration("PT1753164000008783H60M") } == "duration out of range: the span of years -100000000000 to 100000000000 at 0");
+      assert(errorOf { try parseDuration("PT9223372036854775807S") } == "duration out of range: the span of years -100000000000 to 100000000000 at 0");
+      assert(errorOf { try parseDuration("PT9223372036854775807H") } == "duration out of range: the span of years -100000000000 to 100000000000 at 0");
+      assert(errorOf { try parseDuration("PT2562047788015216H") } == "duration out of range: the span of years -100000000000 to 100000000000 at 0");
+      assert(errorOf { try parseDuration("PT99999999999999999999H") } == "duration out of range: the span of years -100000000000 to 100000000000 at 0");
+      assert(errorOf { try parseDuration("PT99999999999999999999S") } == "duration out of range: the span of years -100000000000 to 100000000000 at 0");
+    }
+
+ISO 8601's expanded years: years 0 to 9999 in four digits, and any
+in a sign and 6 to 12, both forms, as JS Temporal reads and writes
+them past 9999 and before 0. Expected seconds for years Python's
+`datetime` can't hold are from the formula in
+[the calendar's tests](calendar.temper.md#tests).
+
+    test("expanded years") {
+      assert(instantParts("0000-01-01T00:00:00Z") == "-62167219200 0");
+      assert(instantParts("+000000-01-01T00:00:00Z") == "-62167219200 0");
+      assert(instantParts("-000001-12-31T23:59:59Z") == "-62167219201 0");
+      assert(instantParts("+010000-01-01T00:00:00Z") == "253402300800 0");
+      assert(instantParts("+002026-12-31T00:00:00Z") == "1798675200 0");
+      assert(instantParts("-13800000000-01-01T00:00:00Z") == "-435485999767219200 0");
+      assert(instantParts("-013800000000-01-01T00:00:00Z") == "-435485999767219200 0");
+      assert(instantParts("-100000000000-01-01T00:00:00Z") == "-3155695262167219200 0");
+      assert(instantParts("+100000000000-12-31T23:59:59.999999999Z") == "3155695137864403199 999999999");
+      assert(instantParts("+0100000101T000000Z") == "253402300800 0");
+      assert(instantParts("-0000011231T235959Z") == "-62167219201 0");
+      assert(instantParts("-1000000000000101T000000Z") == "-3155695262167219200 0");
+      assert(instantParts("+1000000000001231T235959,999999999Z") == "3155695137864403199 999999999");
+      assert((parseInstant("+002026-12-31T00:00:00Z") orelse panic()).toString() == "2026-12-31T00:00:00Z");
+      assert((parseInstant("+0000000101T000000Z") orelse panic()).toString() == "0000-01-01T00:00:00Z");
+      let caesar = parsePlainDate("-000044-03-15") orelse panic();
+      assert(caesar.year == -44i64 && caesar.month == 3 && caesar.day == 15);
+      assert(formatPlainDate(caesar, { basic: true }) == "-0000440315");
+      assert((parsePlainDate("-0000440315") orelse panic()).equals(caesar));
+      assert((parsePlainDate("0000-02-29") orelse panic()).toString() == "0000-02-29");
+      assert((parsePlainDateTime("-000044-03-15T12:00") orelse panic()).toString() == "-000044-03-15T12:00:00");
+      let first = parseInstant("-100000000000-01-01T00:00:00Z") orelse panic();
+      assert(formatInstant(first, { basic: true }) == "-1000000000000101T000000Z");
+      let last = parseOffsetDateTime("+100000000000-12-31T18:59:59.999999999-05:00") orelse panic();
+      assert(formatOffsetDateTime(last, { basic: true, digits: 3 }) == "+1000000000001231T185959.999-0500");
+      assert((last.toInstant() orelse panic()).toString() == "+100000000000-12-31T23:59:59.999999999Z");
     }
 
 Formatting, with the options: the basic form, and fixed fraction
@@ -684,10 +766,10 @@ digits, cut toward zero.
       let amsterdam = parseOffsetDateTime("1937-01-01T12:00:27+00:19:32") orelse panic();
       assert(amsterdam.toString() == "1937-01-01T12:00:27+00:19:32");
       assert(formatOffsetDateTime(amsterdam, { basic: true }) == "19370101T120027+001932");
-      let d = new Date(1985, 4, 12) orelse panic();
+      let d = new PlainDate(1985i64, 4, 12) orelse panic();
       assert(formatPlainDate(d) == "1985-04-12");
       assert(formatPlainDate(d, { basic: true }) == "19850412");
-      assert(formatPlainDate(new Date(1, 1, 1) orelse panic()) == "0001-01-01");
+      assert(formatPlainDate(new PlainDate(1i64, 1, 1) orelse panic()) == "0001-01-01");
       let t = parsePlainTime("23:20:50.52") orelse panic();
       assert(formatPlainTime(t, { basic: true }) == "232050.52");
       assert(formatPlainTime(t, { digits: 0 }) == "23:20:50");
@@ -707,7 +789,9 @@ and every offset form.
         "0001-01-01T00:00:00Z", "0001-12-31T23:59:59.999999999Z", "0004-02-29T12:00:00.5Z",
         "1582-10-15T00:00:00Z", "1969-12-31T23:59:59.000000001Z",
         "1970-01-01T00:00:00Z", "2000-02-29T23:59:59.1Z", "2026-12-30T09:30:00.123456Z",
-        "9999-12-31T23:59:59.999999999Z",
+        "9999-12-31T23:59:59.999999999Z", "0000-01-01T00:00:00Z", "-000001-12-31T23:59:59.999999999Z",
+        "+010000-01-01T00:00:00Z", "-13800000000-06-30T12:00:00.000000001Z",
+        "-100000000000-01-01T00:00:00Z", "+100000000000-12-31T23:59:59.999999999Z",
       ];
       for (let text of texts) {
         let i = parseInstant(text) orelse panic();
@@ -717,7 +801,11 @@ and every offset form.
         let full = formatInstant(i, { digits: 9 });
         assert(Instant.compare(parseInstant(full) orelse panic(), i) == 0) { full };
       }
-      for (let text of ["2026-12-30T09:30:00+01:00", "2026-12-30T09:30:00-23:59:59", "2026-12-30T09:30:00+23:59", "2026-12-30T09:30:00Z"]) {
+      let offsetTexts = [
+        "2026-12-30T09:30:00+01:00", "2026-12-30T09:30:00-23:59:59", "2026-12-30T09:30:00+23:59", "2026-12-30T09:30:00Z",
+        "-000044-03-15T12:00:00+01:00", "+100000000000-12-31T18:59:59-05:00",
+      ];
+      for (let text of offsetTexts) {
         let odt = parseOffsetDateTime(text) orelse panic();
         assert(odt.toString() == text) { odt.toString() };
         let basic = formatOffsetDateTime(odt, { basic: true });
@@ -754,12 +842,22 @@ Errors say what was expected, and where.
       assert(errorOf { try parseInstant(" 1985-04-12T23:20:50Z") } == "expected 4 digits at 0");
       assert(errorOf { try parseInstant("1985-04-12X23:20:50Z") } == "expected 'T' at 10");
       assert(errorOf { try parseInstant("1985-04-1223:20:50Z") } == "expected 'T' at 10");
-      assert(errorOf { try parseInstant("0000-01-01T00:00:00Z") } == "year out of range: 0001 to 9999 at 0");
-      assert(errorOf { try parseInstant("+001985-04-12T23:20:50Z") } == "expected 4 digits at 0");
-      assert(errorOf { try parseInstant("-0001-01-01T00:00:00Z") } == "expected 4 digits at 0");
       assert(errorOf { try parseInstant("10000-01-01T00:00:00Z") } == "expected 2 digits at 4");
-      assert(errorOf { try parseInstant("0001-01-01T00:00:00+00:01") } == "instant out of range: years 1 to 9999 at 0");
-      assert(errorOf { try parseInstant("9999-12-31T23:59:59-00:01") } == "instant out of range: years 1 to 9999 at 0");
+      assert(errorOf { try parseInstant("-0001-01-01T00:00:00Z") } == "expected 6 to 12 year digits at 1");
+      assert(errorOf { try parseInstant("+10000-01-01T00:00:00Z") } == "expected 6 to 12 year digits at 1");
+      assert(errorOf { try parseInstant("+1000000000000-01-01T00:00:00Z") } == "expected 6 to 12 year digits at 1");
+      assert(errorOf { try parseInstant("+-1985-04-12T00:00:00Z") } == "expected 6 to 12 year digits at 1");
+      assert(errorOf { try parseInstant("+") } == "expected 6 to 12 year digits at 1");
+      assert(errorOf { try parseInstant("+00198504T00Z") } == "expected 6 to 12 year digits at 1");
+      assert(errorOf { try parseInstant("+10000000000000101T000000Z") } == "expected 6 to 12 year digits at 1");
+      assert(errorOf { try parseInstant("-000000-01-01T00:00:00Z") } == "year 0 is 0000 or +000000, not -000000 at 0");
+      assert(errorOf { try parseInstant("+100000000001-01-01T00:00:00Z") } == "year out of range: -100000000000 to +100000000000 at 0");
+      assert(errorOf { try parseInstant("-999999999999-01-01T00:00:00Z") } == "year out of range: -100000000000 to +100000000000 at 0");
+      assert(errorOf { try parseInstant("-100000000000-01-01T00:00:00+00:01") } == "instant out of range: years -100000000000 to 100000000000 at 0");
+      assert(errorOf { try parseInstant("+100000000000-12-31T23:59:59-00:01") } == "instant out of range: years -100000000000 to 100000000000 at 0");
+      assert(errorOf { try parsePlainDate("+100000000000-12-32") } == "day out of range for +100000000000-12: 01 to 31 at 17");
+      assert(errorOf { try parsePlainDate("-0000010229") } == "day out of range for -000001-02: 01 to 28 at 9");
+      assert(errorOf { try parsePlainDate("+002026-1231") } == "expected '-' at 10");
       assert(errorOf { try parseInstant("1985-04-12T23:20:50\u{2212}08:00") } == "expected an offset or 'Z' at 19");
       assert(errorOf { try parsePlainDateTime("1985-04-12T10:15:30Z") } == "a plain date-time has no offset at 19");
       assert(errorOf { try parsePlainDateTime("1985-04-12T10:15:30+01:00") } == "a plain date-time has no offset at 19");
@@ -817,4 +915,8 @@ JSON is each value's text.
       assert(jsonError(Instant.jsonAdapter(), "\"1985-04-12\"") == "expected Instant");
       assert(jsonError(Instant.jsonAdapter(), "0") == "expected Instant");
       assert(jsonError(Duration.jsonAdapter(), "\"P1D\"") == "expected Duration");
+      assert(jsonBack(PlainDate.jsonAdapter(), "\"+002026-12-31\"") == "\"2026-12-31\"");
+      assert(jsonBack(PlainDate.jsonAdapter(), "\"-0000440315\"") == "\"-000044-03-15\"");
+      assert(jsonError(PlainDate.jsonAdapter(), "\"2026-12-31T00:00\"") == "expected PlainDate");
+      assert(jsonBack(Instant.jsonAdapter(), "\"-013800000000-01-01T00:00:00Z\"") == "\"-13800000000-01-01T00:00:00Z\"");
     }

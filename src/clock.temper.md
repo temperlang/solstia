@@ -11,7 +11,7 @@ allows.
       public now(): Instant;
 
       /** The current date at `offset`. */
-      public today(offset: UtcOffset): Date throws SolstiaError {
+      public today(offset: UtcOffset): PlainDate throws SolstiaError {
         (try now().toOffsetDateTime(offset)).dateTime.date
       }
     }
@@ -50,7 +50,7 @@ whose backends all connect it: the right day, at least.
 
     @connected(["cpp", "csharp", "java", "js", "lua", "py", "rust"])
     let hostEpochMicros(): Float64 {
-      epochDay(Date.today()).toFloat64() * 86_400_000_000.0
+      (epochDay(PlainDate.fromDate(Date.today())).toFloat64() orelse panic()) * 86_400_000_000.0
     }
 
 ## Tests
@@ -62,8 +62,10 @@ whose backends all connect it: the right day, at least.
       assert((clock.today(UtcOffset.utc) orelse panic()).toString() == "2026-12-30");
       assert((clock.today(UtcOffset.fromHours(1) orelse panic()) orelse panic()).toString() == "2026-12-31");
       assert((clock.today(UtcOffset.fromHours(-24 + 1) orelse panic()) orelse panic()).toString() == "2026-12-30");
-      let last = new FixedClock(parseInstant("9999-12-31T23:59:59Z") orelse panic());
-      assert((do { last.today(UtcOffset.fromHours(1) orelse panic()); "ok" } catch (e) { e.message }) == "date out of range: years 1 to 9999");
+      assert((clock.today(UtcOffset.utc) orelse panic()).equals(new PlainDate(2026i64, 12, 30) orelse panic()));
+      let last = new FixedClock(parseInstant("+100000000000-12-31T23:59:59Z") orelse panic());
+      assert((last.today(UtcOffset.utc) orelse panic()).toString() == "+100000000000-12-31");
+      assert((do { last.today(UtcOffset.fromHours(1) orelse panic()); "ok" } catch (e) { e.message }) == "date out of range: years -100000000000 to 100000000000");
     }
 
 The system clock is past the day this was written, and before the
@@ -78,5 +80,5 @@ clock is set back between them, this could fail).
       assert(Instant.compare(a, start) >= 0 && Instant.compare(a, end) < 0) { a.toString() };
       assert(Instant.compare(a, b) <= 0) { "${a.toString()} ${b.toString()}" };
       let today = systemClock.today(UtcOffset.utc) orelse panic();
-      assert(today.year >= 2026 && today.year < 2200);
+      assert(today.year >= 2026i64 && today.year < 2200i64);
     }

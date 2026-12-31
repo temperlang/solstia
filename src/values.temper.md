@@ -2,8 +2,8 @@
 
 Solstia's value types: an `Instant` on the UTC timeline, an exact
 `Duration`, a `UtcOffset`, and the civil types, `PlainTime`,
-`PlainDateTime`, and `OffsetDateTime`, with std's `Date` as the civil
-date. They're shaped as std/temporal might own them later (see
+`PlainDateTime`, and `OffsetDateTime`, with the
+[calendar](calendar.temper.md)'s `PlainDate`. They're shaped as std/temporal might own them later (see
 [the plan](../docs/plan.md#toward-stdtemporal)): immutable, public
 fields only, names as JS Temporal and java.time use them, and JSON as
 their ISO 8601 text, so a move to std keeps stored data.
@@ -11,7 +11,6 @@ their ISO 8601 text, so a move to std keeps stored data.
 Each type checks its fields when made, so a value that exists is
 valid. Text and JSON are in [text](text.temper.md).
 
-    let { Date } = import("std/temporal");
     let {
       InterchangeContext,
       JsonError,
@@ -43,18 +42,20 @@ went wrong.
     let secondsPerDay = 86400;
     let secondsPerDay64 = 86400i64;
 
-The instant range: 0001-01-01T00:00:00Z to
-9999-12-31T23:59:59.999999999Z, as protobuf's `Timestamp`. A duration spans at most the whole
-range, so the difference of any two instants is one.
+The instant range is the calendar's years:
+-100000000000-01-01T00:00:00Z to
++100000000000-12-31T23:59:59.999999999Z, about a third of what
+`Int64` seconds reach. A duration spans at most the whole range, so
+the difference of any two instants is one, and that span still fits
+an `Int64`; sums that could pass it are checked before they're made,
+so nothing wraps.
 
-    let minInstantSeconds = -62135596800i64;
-    let maxInstantSeconds = 253402300799i64;
-    let maxDurationSeconds = 315537897599i64;
+    let minInstantSeconds = -3_155_695_262_167_219_200i64;
+    let maxInstantSeconds = 3_155_695_137_864_403_199i64;
+    let maxDurationSeconds = 6_311_390_400_031_622_399i64;
 
-    let instantRange(): InvalidTimeValue { new InvalidTimeValue("instant out of range: years 1 to 9999") }
-    let durationRange(): InvalidTimeValue {
-      new InvalidTimeValue("duration out of range: the span of years 1 to 9999")
-    }
+    let instantRange(): InvalidTimeValue { new InvalidTimeValue("instant out of range: years -100000000000 to 100000000000") }
+    let durationRange(): InvalidTimeValue { new InvalidTimeValue("duration out of range: the span of years -100000000000 to 100000000000") }
 
 ## Instant
 
@@ -62,7 +63,8 @@ A point on the UTC timeline: whole `seconds` since
 1970-01-01T00:00:00Z, toward minus infinity, and `nanos` from 0 to
 999,999,999 past them, as protobuf's `Timestamp` and POSIX time count,
 with no leap seconds. Text is RFC 3339 in UTC:
-`2009-02-13T23:31:30.5Z`.
+`2009-02-13T23:31:30.5Z`; outside years 0 to 9999, which RFC 3339
+can't write, ISO 8601's expanded years: `-13800000000-01-01T00:00:00Z`.
 
     @json
     export class Instant {
@@ -79,22 +81,45 @@ with no leap seconds. Text is RFC 3339 in UTC:
         this.nanos = nanos;
       }
 
-      /** Milliseconds since the epoch, as JavaScript's `Date` and Java's `currentTimeMillis` count. */
-      public static fromEpochMilliseconds(milliseconds: Int64): Instant throws SolstiaError {
+      /**
+       * Milliseconds since the epoch, as JavaScript's `Date` and Java's
+       * `currentTimeMillis` count: any `Int64` of them, about 292 million
+       * years either way, is an instant.
+       */
+      public static fromEpochMilliseconds(milliseconds: Int64): Instant {
         let s = floorDivide64(milliseconds, 1000i64);
         let ms = (milliseconds - s * 1000i64).toInt32() orelse panic();
-        try new Instant(s, ms * 1_000_000)
+        new Instant(s, ms * 1_000_000) orelse panic()
       }
 
-      /** Whole milliseconds since the epoch, toward minus infinity. */
-      public get epochMilliseconds(): Int64 {
-        seconds * 1000i64 + (nanos / 1_000_000).toInt64()
+      /**
+       * Whole milliseconds since the epoch, toward minus infinity: throws
+       * an `InvalidTimeValue` past an `Int64` of them.
+       */
+      public toEpochMilliseconds(): Int64 throws SolstiaError {
+        let ms = nanos / 1_000_000;
+        // Int64's ends are 9223372036854775.807 s and -9223372036854776 s + 0.192.
+        let top = 9_223_372_036_854_775i64;
+        let bottom = -9_223_372_036_854_776i64;
+        if (seconds > top || seconds == top && ms > 807 || seconds < bottom || seconds == bottom && ms < 192) {
+          throw new InvalidTimeValue("instant out of range for epoch milliseconds: about 292 million years either way");
+        }
+        // Below 0, a second up first, so the product can't pass Int64's end.
+        if (seconds < 0i64) {
+          (seconds + 1i64) * 1000i64 + (ms - 1000).toInt64()
+        } else {
+          seconds * 1000i64 + ms.toInt64()
+        }
       }
 
       public plus(duration: Duration): Instant throws SolstiaError {
         // The duration's seconds toward minus infinity, and nanos from 0 up.
         let negative = duration.nanos < 0;
-        var s = seconds + duration.seconds - (if (negative) { 1i64 } else { 0i64 });
+        let ds = duration.seconds - (if (negative) { 1i64 } else { 0i64 });
+        // Checked before adding, which could pass Int64's ends; a carry
+        // from the nanos may still bring a second below the range back.
+        if (ds > maxInstantSeconds - seconds || ds < minInstantSeconds - seconds - 1i64) { throw instantRange(); }
+        var s = seconds + ds;
         var n = nanos + duration.nanos + (if (negative) { nanosPerSecond } else { 0 });
         if (n >= nanosPerSecond) {
           s += 1i64;
@@ -110,14 +135,14 @@ with no leap seconds. Text is RFC 3339 in UTC:
         durationOf(other.seconds - seconds, other.nanos - nanos) orelse panic()
       }
 
-      /** The date and time at `offset`: throws outside years 1 to 9999 there. */
+      /** The date and time at `offset`: throws outside the years there. */
       public toOffsetDateTime(offset: UtcOffset): OffsetDateTime throws SolstiaError {
         let local = seconds + offset.seconds.toInt64();
         let days = floorDivide64(local, secondsPerDay64);
         let secondOfDay = (local - days * secondsPerDay64).toInt32() orelse panic();
-        let date = try dateOfEpochDay(days.toInt32() orelse panic());
+        let date = try dateOfEpochDay(days);
         let time = new PlainTime(secondOfDay / 3600, secondOfDay / 60 % 60, secondOfDay % 60, nanos) orelse panic();
-        new OffsetDateTime(new PlainDateTime(date, time) orelse panic(), offset)
+        new OffsetDateTime(new PlainDateTime(date, time), offset)
       }
 
       /** -1, 0, or 1 as `a` is before, the same as, or after `b`. */
@@ -197,10 +222,11 @@ sign as ISO 8601-2 and JS Temporal do: `PT1H30M`, `-PT0.5S`, `PT0S`.
         this.nanos = nanos;
       }
 
-      public static ofMilliseconds(milliseconds: Int64): Duration throws SolstiaError {
+      /** Any `Int64` of milliseconds, about 292 million years either way, is a duration. */
+      public static ofMilliseconds(milliseconds: Int64): Duration {
         let s = milliseconds / 1000i64 orelse panic();
         let ms = (milliseconds % 1000i64 orelse panic()).toInt32() orelse panic();
-        try new Duration(s, ms * 1_000_000)
+        new Duration(s, ms * 1_000_000) orelse panic()
       }
 
       /** Any `Int64` of nanoseconds, about 292 years either way, is a duration. */
@@ -218,7 +244,12 @@ sign as ISO 8601-2 and JS Temporal do: `PT1H30M`, `-PT0.5S`, `PT0S`.
       public negated(): Duration { new Duration(-seconds, -nanos) orelse panic() }
 
       public plus(other: Duration): Duration throws SolstiaError {
-        try durationOf(seconds + other.seconds, nanos + other.nanos)
+        // Checked before adding, which could pass Int64's ends.
+        let o = other.seconds;
+        if (o > 0i64 && seconds > maxDurationSeconds - o || o < 0i64 && seconds < -maxDurationSeconds - o) {
+          throw durationRange();
+        }
+        try durationOf(seconds + o, nanos + other.nanos)
       }
 
       public minus(other: Duration): Duration throws SolstiaError { try plus(other.negated()) }
@@ -365,39 +396,31 @@ shows it: `2026-12-30T09:30:00`.
 
     @json
     export class PlainDateTime {
-      public date: Date;
+      public date: PlainDate;
       public time: PlainTime;
 
-      /** Throws an `InvalidTimeValue` outside years 1 to 9999. */
-      public constructor(date: Date, time: PlainTime = PlainTime.midnight): Void throws SolstiaError {
-        if (date.year < minYear || date.year > maxYear) { throw dateRange(); }
+      public constructor(date: PlainDate, time: PlainTime = PlainTime.midnight): Void {
         this.date = date;
         this.time = time;
       }
 
       /** Throws an `InvalidTimeValue` for a field out of range. */
       public static fromFields(
-        year: Int, month: Int, day: Int, hour: Int = 0, minute: Int = 0, second: Int = 0, nanosecond: Int = 0,
+        year: Int64, month: Int, day: Int, hour: Int = 0, minute: Int = 0, second: Int = 0, nanosecond: Int = 0,
       ): PlainDateTime throws SolstiaError {
-        if (year < minYear || year > maxYear) { throw dateRange(); }
-        if (month < 1 || month > 12) { throw new InvalidTimeValue("month out of range: 1 to 12"); }
-        let days = daysInMonth(year, month);
-        if (day < 1 || day > days) {
-          throw new InvalidTimeValue("day out of range for ${yearText(year)}-${twoDigits(month)}: 1 to ${days.toString()}");
-        }
-        let time = try new PlainTime(hour, minute, second, nanosecond);
-        try new PlainDateTime(new Date(year, month, day) orelse panic(), time)
+        let date = try new PlainDate(year, month, day);
+        new PlainDateTime(date, try new PlainTime(hour, minute, second, nanosecond))
       }
 
       /** The date-time at `offset`, a moment on the timeline. */
       public atOffset(offset: UtcOffset): OffsetDateTime { new OffsetDateTime(this, offset) }
 
       public static compare(a: PlainDateTime, b: PlainDateTime): Int {
-        let dates = compareDates(a.date, b.date);
+        let dates = PlainDate.compare(a.date, b.date);
         if (dates != 0) { dates } else { PlainTime.compare(a.time, b.time) }
       }
 
-      public equals(other: PlainDateTime): Boolean { compareDates(date, other.date) == 0 && time.equals(other.time) }
+      public equals(other: PlainDateTime): Boolean { date.equals(other.date) && time.equals(other.time) }
 
       public toString(): String { plainDateTimeText(date, time, defaultOptions) }
 
@@ -412,22 +435,12 @@ shows it: `2026-12-30T09:30:00`.
       }
     }
 
-Dates order by year, month, and day.
-
-    export let compareDates(a: Date, b: Date): Int {
-      if (a.year != b.year) { compareInts(a.year, b.year) } else if (a.month != b.month) {
-        compareInts(a.month, b.month)
-      } else {
-        compareInts(a.day, b.day)
-      }
-    }
-
 ## OffsetDateTime
 
 A date-time and its offset from UTC, as RFC 3339 writes a moment:
 `1996-12-19T16:39:57-08:00`. It keeps the offset that a parsed
 `Instant` drops. Its instant may fall just outside the instant range
-(9999-12-31T23:00:00-05:00), which `toInstant` reports.
+(+100000000000-12-31T23:00:00-05:00), which `toInstant` reports.
 
     @json
     export class OffsetDateTime(
@@ -466,7 +479,7 @@ date-time, if not always an instant's range.
 
     let epochSecondsOf(value: OffsetDateTime): Int64 {
       let d = value.dateTime;
-      epochDay(d.date).toInt64() * secondsPerDay64 + secondOfDay(d.time).toInt64() - value.offset.seconds.toInt64()
+      epochDay(d.date) * secondsPerDay64 + secondOfDay(d.time).toInt64() - value.offset.seconds.toInt64()
     }
 
 ## Tests
@@ -493,15 +506,28 @@ A test's attempt at something that may fail, and what it failed with.
       assert(instant(-1i64).toString() == "1969-12-31T23:59:59Z");
       assert(message { try new Instant(0i64, -1) } == "nanos out of range: 0 to 999999999");
       assert(message { try new Instant(0i64, 1_000_000_000) } == "nanos out of range: 0 to 999999999");
-      assert(message { try new Instant(253402300800i64) } == "instant out of range: years 1 to 9999");
-      assert(message { try new Instant(-62135596801i64) } == "instant out of range: years 1 to 9999");
+      assert(message { try new Instant(3_155_695_137_864_403_200i64) } == "instant out of range: years -100000000000 to 100000000000");
+      assert(message { try new Instant(-3_155_695_262_167_219_201i64) } == "instant out of range: years -100000000000 to 100000000000");
+      assert(message { try new Instant(9_223_372_036_854_775_807i64) } == "instant out of range: years -100000000000 to 100000000000");
+      assert(instant(3_155_695_137_864_403_199i64, 999_999_999).toString() == "+100000000000-12-31T23:59:59.999999999Z");
+      assert(instant(-3_155_695_262_167_219_200i64).toString() == "-100000000000-01-01T00:00:00Z");
       assert(instant(253402300799i64, 999_999_999).toString() == "9999-12-31T23:59:59.999999999Z");
-      assert(instant(-62135596800i64).toString() == "0001-01-01T00:00:00Z");
-      assert(parts(Instant.fromEpochMilliseconds(1500i64) orelse panic()) == "1 500000000");
-      assert(parts(Instant.fromEpochMilliseconds(-1i64) orelse panic()) == "-1 999000000");
-      assert(instant(-1i64, 999_000_001).epochMilliseconds == -1i64);
-      assert(instant(-1i64, 999_999_999).epochMilliseconds == -1i64);
-      assert(instant(1i64, 999_999_999).epochMilliseconds == 1999i64);
+      assert(instant(253402300800i64).toString() == "+010000-01-01T00:00:00Z");
+      assert(instant(-62167219200i64).toString() == "0000-01-01T00:00:00Z");
+      assert(instant(-62167219201i64).toString() == "-000001-12-31T23:59:59Z");
+      assert(parts(Instant.fromEpochMilliseconds(1500i64)) == "1 500000000");
+      assert(parts(Instant.fromEpochMilliseconds(-1i64)) == "-1 999000000");
+      assert(parts(Instant.fromEpochMilliseconds(9_223_372_036_854_775_807i64)) == "9223372036854775 807000000");
+      assert(parts(Instant.fromEpochMilliseconds(-9_223_372_036_854_775_807i64 - 1i64)) == "-9223372036854776 192000000");
+      assert((instant(-1i64, 999_000_001).toEpochMilliseconds() orelse panic()) == -1i64);
+      assert((instant(-1i64, 999_999_999).toEpochMilliseconds() orelse panic()) == -1i64);
+      assert((instant(1i64, 999_999_999).toEpochMilliseconds() orelse panic()) == 1999i64);
+      assert((instant(9223372036854775i64, 807_999_999).toEpochMilliseconds() orelse panic()) == 9_223_372_036_854_775_807i64);
+      assert((instant(-9223372036854776i64, 192_000_000).toEpochMilliseconds() orelse panic()) == -9_223_372_036_854_775_807i64 - 1i64);
+      let milliseconds = "instant out of range for epoch milliseconds: about 292 million years either way";
+      assert(message { try instant(9223372036854775i64, 808_000_000).toEpochMilliseconds() } == milliseconds);
+      assert(message { try instant(-9223372036854776i64, 191_999_999).toEpochMilliseconds() } == milliseconds);
+      assert(message { try instant(3_155_695_137_864_403_199i64).toEpochMilliseconds() } == milliseconds);
       assert(Instant.compare(instant(0i64, 1), instant(0i64)) == 1);
       assert(Instant.compare(instant(-1i64, 999_999_999), instant(0i64)) == -1);
       assert(Instant.compare(instant(7i64, 7), instant(7i64, 7)) == 0);
@@ -519,33 +545,50 @@ error, and so is a duration that reaches past it.
       assert(durationParts(instant(1i64, 250_000_000).until(instant(0i64))) == "-1 -250000000");
       assert(durationParts(instant(0i64, 900_000_000).until(instant(1i64, 100_000_000))) == "0 200000000");
       assert(durationParts(instant(1i64, 100_000_000).until(instant(0i64, 900_000_000))) == "0 -200000000");
-      let first = instant(-62135596800i64);
-      let last = instant(253402300799i64, 999_999_999);
-      assert(durationParts(first.until(last)) == "315537897599 999999999");
-      assert(parts(first.plus(first.until(last)) orelse panic()) == parts(last));
-      assert(message { try last.plus(duration(0i64, 1)) } == "instant out of range: years 1 to 9999");
-      assert(message { try first.minus(duration(0i64, 1)) } == "instant out of range: years 1 to 9999");
+      let first = instant(-3_155_695_262_167_219_200i64);
+      let last = instant(3_155_695_137_864_403_199i64, 999_999_999);
+      let span = first.until(last);
+      assert(durationParts(span) == "6311390400031622399 999999999");
+      assert(parts(first.plus(span) orelse panic()) == parts(last));
+      assert(parts(last.minus(span) orelse panic()) == parts(first));
+      assert(durationParts(last.until(first)) == "-6311390400031622399 -999999999");
+      assert(message { try last.plus(duration(0i64, 1)) } == "instant out of range: years -100000000000 to 100000000000");
+      assert(message { try first.minus(duration(0i64, 1)) } == "instant out of range: years -100000000000 to 100000000000");
+      // Past Int64 if added as is: a range error, not a wrap.
+      assert(message { try last.plus(span) } == "instant out of range: years -100000000000 to 100000000000");
+      assert(message { try first.minus(span) } == "instant out of range: years -100000000000 to 100000000000");
+      assert(message { try first.plus(span.negated()) } == "instant out of range: years -100000000000 to 100000000000");
     }
 
 Durations keep one sign; past the instant range's span is an error.
 
     test("durations") {
-      assert(durationParts(Duration.ofMilliseconds(-1500i64) orelse panic()) == "-1 -500000000");
-      assert(durationParts(Duration.ofMilliseconds(2001i64) orelse panic()) == "2 1000000");
+      assert(durationParts(Duration.ofMilliseconds(-1500i64)) == "-1 -500000000");
+      assert(durationParts(Duration.ofMilliseconds(2001i64)) == "2 1000000");
+      assert(durationParts(Duration.ofMilliseconds(-9_223_372_036_854_775_807i64 - 1i64)) == "-9223372036854775 -808000000");
       assert(durationParts(Duration.ofNanoseconds(-1i64)) == "0 -1");
       assert(durationParts(Duration.ofNanoseconds(9_223_372_036_854_775_807i64)) == "9223372036 854775807");
       assert(durationParts(Duration.ofNanoseconds(-9_223_372_036_854_775_807i64 - 1i64)) == "-9223372036 -854775808");
       assert(message { try new Duration(1i64, -1) } == "duration parts must share a sign");
       assert(message { try new Duration(-1i64, 1) } == "duration parts must share a sign");
       assert(message { try new Duration(0i64, 1_000_000_000) } == "nanos out of range: -999999999 to 999999999");
-      assert(message { try new Duration(315537897600i64) } == "duration out of range: the span of years 1 to 9999");
-      assert(message { try new Duration(-315537897600i64) } == "duration out of range: the span of years 1 to 9999");
+      assert(durationParts(duration(6_311_390_400_031_622_399i64, 999_999_999)) == "6311390400031622399 999999999");
+      assert(durationParts(duration(-6_311_390_400_031_622_399i64, -999_999_999)) == "-6311390400031622399 -999999999");
+      assert(message { try new Duration(6_311_390_400_031_622_400i64) } == "duration out of range: the span of years -100000000000 to 100000000000");
+      assert(message { try new Duration(-6_311_390_400_031_622_400i64) } == "duration out of range: the span of years -100000000000 to 100000000000");
+      assert(message { try new Duration(-9_223_372_036_854_775_807i64 - 1i64) } == "duration out of range: the span of years -100000000000 to 100000000000");
       assert(duration(0i64).sign == 0 && duration(0i64, -1).sign == -1 && duration(3i64).sign == 1);
       assert(durationParts(duration(1i64, 500_000_000).negated()) == "-1 -500000000");
       assert(durationParts(duration(1i64, 500_000_000).plus(duration(-2i64)) orelse panic()) == "0 -500000000");
       assert(durationParts(duration(1i64).minus(duration(1i64, 1)) orelse panic()) == "0 -1");
       assert(durationParts(duration(-1i64, -600_000_000).plus(duration(-1i64, -600_000_000)) orelse panic()) == "-3 -200000000");
-      assert(message { try duration(315537897599i64).plus(duration(1i64)) } == "duration out of range: the span of years 1 to 9999");
+      let longest = duration(6_311_390_400_031_622_399i64, 999_999_999);
+      assert(message { try longest.plus(duration(0i64, 1)) } == "duration out of range: the span of years -100000000000 to 100000000000");
+      assert(message { try longest.negated().minus(duration(0i64, 1)) } == "duration out of range: the span of years -100000000000 to 100000000000");
+      // Past Int64 if added as is: a range error, not a wrap.
+      assert(message { try longest.plus(longest) } == "duration out of range: the span of years -100000000000 to 100000000000");
+      assert(message { try longest.negated().minus(longest) } == "duration out of range: the span of years -100000000000 to 100000000000");
+      assert(message { try longest.minus(longest.negated()) } == "duration out of range: the span of years -100000000000 to 100000000000");
       assert(Duration.compare(duration(0i64, -1), duration(0i64)) == -1);
       assert(Duration.compare(duration(-1i64), duration(0i64, -999_999_999)) == -1);
       assert(Duration.compare(duration(60i64), duration(59i64, 999_999_999)) == 1);
@@ -584,27 +627,27 @@ Offsets are less than a day either way.
       assert(PlainTime.compare(PlainTime.midnight, new PlainTime(0, 0, 0, 1) orelse panic()) == -1);
     }
 
-Date-times stay within years 1 to 9999, and order by date, then
-time.
+Date-times have the dates' range, and order by date, then time.
 
     test("plain date-times") {
-      let dt = PlainDateTime.fromFields(2026, 12, 30, 9, 30) orelse panic();
-      assert(dt.date.year == 2026 && dt.date.month == 12 && dt.date.day == 30);
+      let dt = PlainDateTime.fromFields(2026i64, 12, 30, 9, 30) orelse panic();
+      assert(dt.date.year == 2026i64 && dt.date.month == 12 && dt.date.day == 30);
       assert(dt.time.hour == 9 && dt.time.minute == 30 && dt.time.second == 0 && dt.time.nanosecond == 0);
-      assert((new PlainDateTime(new Date(2026, 1, 1) orelse panic()) orelse panic()).toString() == "2026-01-01T00:00:00");
-      assert(message { try PlainDateTime.fromFields(10000, 1, 1) } == "date out of range: years 1 to 9999");
-      assert(message { try PlainDateTime.fromFields(0, 12, 31) } == "date out of range: years 1 to 9999");
-      assert(message { try PlainDateTime.fromFields(2023, 2, 29) } == "day out of range for 2023-02: 1 to 28");
-      assert(message { try PlainDateTime.fromFields(2023, 13, 1) } == "month out of range: 1 to 12");
-      assert(message { try PlainDateTime.fromFields(2023, 1, 1, 24) } == "hour out of range: 0 to 23");
-      let later = PlainDateTime.fromFields(2026, 12, 30, 9, 30, 0, 1) orelse panic();
+      assert(new PlainDateTime(new PlainDate(2026i64, 1, 1) orelse panic()).toString() == "2026-01-01T00:00:00");
+      assert((PlainDateTime.fromFields(0i64, 12, 31, 23, 59) orelse panic()).toString() == "0000-12-31T23:59:00");
+      assert((PlainDateTime.fromFields(-44i64, 3, 15, 12) orelse panic()).toString() == "-000044-03-15T12:00:00");
+      assert((PlainDateTime.fromFields(100_000_000_000i64, 12, 31, 23, 59, 59, 999_999_999) orelse panic()).toString() == "+100000000000-12-31T23:59:59.999999999");
+      assert(message { try PlainDateTime.fromFields(100_000_000_001i64, 1, 1) } == "date out of range: years -100000000000 to 100000000000");
+      assert(message { try PlainDateTime.fromFields(-100_000_000_001i64, 12, 31) } == "date out of range: years -100000000000 to 100000000000");
+      assert(message { try PlainDateTime.fromFields(2023i64, 2, 29) } == "day out of range for 2023-02: 1 to 28");
+      assert(message { try PlainDateTime.fromFields(2023i64, 13, 1) } == "month out of range: 1 to 12");
+      assert(message { try PlainDateTime.fromFields(2023i64, 1, 1, 24) } == "hour out of range: 0 to 23");
+      let later = PlainDateTime.fromFields(2026i64, 12, 30, 9, 30, 0, 1) orelse panic();
       assert(PlainDateTime.compare(dt, later) == -1);
       assert(PlainDateTime.compare(later, dt) == 1);
-      assert(PlainDateTime.compare(PlainDateTime.fromFields(2027, 1, 1) orelse panic(), later) == 1);
-      assert(PlainDateTime.compare(dt, PlainDateTime.fromFields(2026, 12, 30, 9, 30) orelse panic()) == 0);
-      assert(compareDates(new Date(2026, 12, 30) orelse panic(), new Date(2026, 12, 31) orelse panic()) == -1);
-      assert(compareDates(new Date(2027, 1, 1) orelse panic(), new Date(2026, 12, 31) orelse panic()) == 1);
-      assert(compareDates(new Date(1, 1, 1) orelse panic(), new Date(1, 1, 1) orelse panic()) == 0);
+      assert(PlainDateTime.compare(PlainDateTime.fromFields(2027i64, 1, 1) orelse panic(), later) == 1);
+      assert(PlainDateTime.compare(dt, PlainDateTime.fromFields(2026i64, 12, 30, 9, 30) orelse panic()) == 0);
+      assert(PlainDateTime.compare(PlainDateTime.fromFields(-1i64, 12, 31, 23) orelse panic(), PlainDateTime.fromFields(0i64, 1, 1) orelse panic()) == -1);
     }
 
 An offset date-time is an instant and the offset it was seen at; RFC
@@ -613,7 +656,7 @@ An offset date-time is an instant and the offset it was seen at; RFC
 
     test("offset date-times") {
       let pst = UtcOffset.fromHours(-8) orelse panic();
-      let odt = (PlainDateTime.fromFields(1996, 12, 19, 16, 39, 57) orelse panic()).atOffset(pst);
+      let odt = (PlainDateTime.fromFields(1996i64, 12, 19, 16, 39, 57) orelse panic()).atOffset(pst);
       let i = odt.toInstant() orelse panic();
       assert(parts(i) == "851042397 0");
       let again = i.toOffsetDateTime(pst) orelse panic();
@@ -623,17 +666,22 @@ An offset date-time is an instant and the offset it was seen at; RFC
       assert(OffsetDateTime.compare(odt, utc) == -1);
       assert(OffsetDateTime.compare(utc, odt) == 1);
       assert(OffsetDateTime.compare(odt, odt) == 0);
-      let earlier = (PlainDateTime.fromFields(1996, 12, 20) orelse panic()).atOffset(UtcOffset.utc);
+      let earlier = (PlainDateTime.fromFields(1996i64, 12, 20) orelse panic()).atOffset(UtcOffset.utc);
       assert(OffsetDateTime.compare(earlier, odt) == -1);
       let east = UtcOffset.fromHours(1) orelse panic();
       let west = UtcOffset.fromHours(-5) orelse panic();
-      let last = instant(253402300799i64, 999_999_999);
-      assert(message { try last.toOffsetDateTime(east) } == "date out of range: years 1 to 9999");
-      assert((last.toOffsetDateTime(west) orelse panic()).toString() == "9999-12-31T18:59:59.999999999-05:00");
-      let past = (PlainDateTime.fromFields(9999, 12, 31, 23) orelse panic()).atOffset(west);
-      assert(message { try past.toInstant() } == "instant out of range: years 1 to 9999");
-      let before = (PlainDateTime.fromFields(1, 1, 1) orelse panic()).atOffset(east);
-      assert(message { try before.toInstant() } == "instant out of range: years 1 to 9999");
+      let last = instant(3_155_695_137_864_403_199i64, 999_999_999);
+      assert(message { try last.toOffsetDateTime(east) } == "date out of range: years -100000000000 to 100000000000");
+      assert((last.toOffsetDateTime(west) orelse panic()).toString() == "+100000000000-12-31T18:59:59.999999999-05:00");
+      let first = instant(-3_155_695_262_167_219_200i64);
+      assert(message { try first.toOffsetDateTime(west) } == "date out of range: years -100000000000 to 100000000000");
+      assert((first.toOffsetDateTime(east) orelse panic()).toString() == "-100000000000-01-01T01:00:00+01:00");
+      let past = (PlainDateTime.fromFields(100_000_000_000i64, 12, 31, 23) orelse panic()).atOffset(west);
+      assert(message { try past.toInstant() } == "instant out of range: years -100000000000 to 100000000000");
+      let before = (PlainDateTime.fromFields(-100_000_000_000i64, 1, 1) orelse panic()).atOffset(east);
+      assert(message { try before.toInstant() } == "instant out of range: years -100000000000 to 100000000000");
+      let tenThousand = (PlainDateTime.fromFields(9999i64, 12, 31, 23) orelse panic()).atOffset(west);
+      assert((tenThousand.toInstant() orelse panic()).toString() == "+010000-01-01T04:00:00Z");
     }
 
 Each type's `equals` agrees with its `compare`: equal exactly when
@@ -653,14 +701,44 @@ at the same offset, as in java.time, not the same instant elsewhere.
       assert(t.equals(new PlainTime(9, 30, 0, 1) orelse panic()));
       assert(!t.equals(new PlainTime(9, 30) orelse panic()));
       assert(!t.equals(new PlainTime(9, 31, 0, 1) orelse panic()));
-      let dt = PlainDateTime.fromFields(2026, 12, 31, 9, 30) orelse panic();
-      assert(dt.equals(PlainDateTime.fromFields(2026, 12, 31, 9, 30) orelse panic()));
-      assert(!dt.equals(PlainDateTime.fromFields(2026, 12, 30, 9, 30) orelse panic()));
-      assert(!dt.equals(PlainDateTime.fromFields(2026, 12, 31, 9, 30, 1) orelse panic()));
-      let utc = (PlainDateTime.fromFields(1996, 12, 20, 0, 39, 57) orelse panic()).atOffset(UtcOffset.utc);
-      let pst = (PlainDateTime.fromFields(1996, 12, 19, 16, 39, 57) orelse panic()).atOffset(UtcOffset.fromHours(-8) orelse panic());
+      let dt = PlainDateTime.fromFields(2026i64, 12, 31, 9, 30) orelse panic();
+      assert(dt.equals(PlainDateTime.fromFields(2026i64, 12, 31, 9, 30) orelse panic()));
+      assert(!dt.equals(PlainDateTime.fromFields(2026i64, 12, 30, 9, 30) orelse panic()));
+      assert(!dt.equals(PlainDateTime.fromFields(2026i64, 12, 31, 9, 30, 1) orelse panic()));
+      let utc = (PlainDateTime.fromFields(1996i64, 12, 20, 0, 39, 57) orelse panic()).atOffset(UtcOffset.utc);
+      let pst = (PlainDateTime.fromFields(1996i64, 12, 19, 16, 39, 57) orelse panic()).atOffset(UtcOffset.fromHours(-8) orelse panic());
       assert((utc.toInstant() orelse panic()).equals(pst.toInstant() orelse panic()));
       assert(!utc.equals(pst) && !pst.equals(utc));
-      assert(pst.equals((PlainDateTime.fromFields(1996, 12, 19, 16, 39, 57) orelse panic()).atOffset(new UtcOffset(-28800) orelse panic())));
+      assert(pst.equals((PlainDateTime.fromFields(1996i64, 12, 19, 16, 39, 57) orelse panic()).atOffset(new UtcOffset(-28800) orelse panic())));
       assert(!utc.equals(dt.atOffset(UtcOffset.utc)));
+    }
+
+Nothing loses precision anywhere in the range: at points spread
+across all of it, and at its ends, nanoseconds survive text, offsets,
+and arithmetic.
+
+    test("the whole range, exactly") {
+      let first = -3_155_695_262_167_219_200i64;
+      let last = 3_155_695_137_864_403_199i64;
+      let step = (last - first) / 16i64 orelse panic();
+      let tick = duration(0i64, 1);
+      let offset = new UtcOffset(-86399) orelse panic();
+      for (var k = 0i64; k <= 16i64; k += 1i64) {
+        let seconds = if (k == 16i64) { last } else { first + k * step };
+        for (let nanos of [0, 1, 999_999_999]) {
+          let i = instant(seconds, nanos);
+          let text = i.toString();
+          assert((parseInstant(text) orelse panic()).equals(i)) { text };
+          assert((parseInstant(formatInstant(i, { basic: true })) orelse panic()).equals(i)) { text };
+          if (k > 0i64) {
+            let seen = i.toOffsetDateTime(offset) orelse panic();
+            assert((seen.toInstant() orelse panic()).equals(i)) { seen.toString() };
+            assert((parseOffsetDateTime(seen.toString()) orelse panic()).equals(seen)) { seen.toString() };
+            assert(((i.minus(tick) orelse panic()).plus(tick) orelse panic()).equals(i)) { text };
+          }
+          let fromStart = instant(first).until(i);
+          assert((instant(first).plus(fromStart) orelse panic()).equals(i)) { text };
+          assert((parseDuration(fromStart.toString()) orelse panic()).equals(fromStart)) { fromStart.toString() };
+        }
+      }
     }

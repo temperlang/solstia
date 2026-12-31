@@ -1,145 +1,155 @@
 # Vast time
 
-How far Solstia's values could reach, past phase 1's years 1 to 9999,
-and what it costs. A design for review: nothing here is built yet.
+How far Solstia's values reach, and what it costs. Built: years
+-100,000,000,000 to +100,000,000,000 (decided with Tom, 2026-12-31).
 
 The goal (see [the plan](plan.md#decisions)): time "much further into
 the past or future", usable for modern calendaring and for science
-"without having to jump hoops", and still efficient.
+"without having to jump hoops", and still efficient. Tom's bar: the
+range must hold the history of the universe (13.8 billion years), and
+nothing that exists in time should suddenly lose precision.
 
 ## What integers reach
 
+Temper's `Int` is 32 bits, `Int64` 64, on every backend.
+
 | Count | `Int` (32 bits) | `Int64` |
 | --- | --- | --- |
-| Years | ±2.1 billion | — |
+| Years | ±2.1 billion | ±9.2 × 10¹⁸ |
 | Days since 1970 | ±5.9 million years | ±25 quadrillion years |
-| Seconds since 1970 | 1901 to 2038 | ±292 billion years |
-| Milliseconds | ±25 days | ±292 million years |
+| Seconds since 1970 | 1901 to 2038 | ±292.3 billion years |
+| Milliseconds | ±25 days | ±292.3 million years |
 | Nanoseconds | ±2.1 seconds | ±292 years (1677 to 2262) |
 
-A `Float64` holds whole seconds exactly to ±285 million years, but its
-fractions shrink with size: a Unix time near 2026 is good to 238 ns,
-a Julian date to 40 µs.
+So `Int64` seconds with nanoseconds beside them, as instants already
+are, hold ±292,277,024,626 years exactly to the nanosecond: 21 times
+the universe's age. Years past ±2.1 billion need an `Int64` too, and
+so do epoch days past ±5.9 million years.
+
+A `Float64` holds whole seconds exactly only to ±285 million years,
+and its fractions shrink with size, so it's no core type.
 
 What others reach:
 
 | Library | Range | Resolution |
 | --- | --- | --- |
-| Python `datetime`, and std's `Date` there | years 1 to 9999 | µs |
-| C# `DateTime`, and std's `Date` there | years 1 to 9999 | 100 ns |
+| Python `datetime`, C# `DateTime`, and std's `Date` | years 1 to 9999 | µs, 100 ns |
 | RFC 3339 | years 0 to 9999 | any |
 | protobuf `Timestamp`, CEL | years 1 to 9999 | ns |
-| JS Temporal | years -271,821 to 275,760 (±10⁸ days) | ns |
+| JS Temporal | years -271,821 to 275,760 | ns |
 | Rust chrono | about ±262,000 years | ns |
-| java.time `Instant` | years ±1,000,000,000 | ns |
-| java.time `LocalDate` | years ±999,999,999 | days |
-| Phase 1 Solstia | years 1 to 9999 | ns |
+| java.time `Instant`, `LocalDate` | years ±1,000,000,000 | ns, days |
+| **Solstia** | **years ±100,000,000,000** | **ns** |
 
-## How Temper's integers run
+## The range
 
-`Int` is a native number everywhere. `Int64` is native in C++, C#,
-Java, and Rust, and in Lua 5.3 and up; a Python `int` with wrapping
-helpers; a JS `bigint`, clamped after each operation; and in Lua 5.1
-and LuaJIT, a table of two 32-bit halves with metamethods, so each
-operation allocates. Phase 1 already keeps `Instant` and `Duration`
-seconds in an `Int64`, so those costs are paid today; the question is
-only what a wider range adds.
+**Years -100,000,000,000 to +100,000,000,000** for every type, and
+instants from -100000000000-01-01T00:00:00Z to
++100000000000-12-31T23:59:59.999999999Z, seconds
+-3,155,695,262,167,219,200 to 3,155,695,137,864,403,199.
 
-## Options
+- **Int64, no big integers.** Int64 covers the universe's past seven
+  times over and the far future to 100 billion years: the Sun's end
+  (about 5 to 8 billion years on), the Milky Way's merger with
+  Andromeda, and the Local Group's. A big integer type, which Temper
+  lacks, would be slow on every backend for nothing that exists in
+  time; what Int64 can't hold is cosmology's 10¹⁴-year star death or
+  10¹⁰⁰-year heat death, where no calendar or nanosecond means much.
+- **Why 100 billion, not 292.** Every difference of two instants is a
+  `Duration` (`until` never fails), so the whole span, 200 billion
+  years, must fit an `Int64` of seconds; that allows at most ±146
+  billion, and 100 billion is the round number below it.
+- **Nothing wraps or rounds.** Each value checks its range when made,
+  sums that could pass `Int64`'s ends (instant plus duration, duration
+  plus duration, durations read from text) are checked before adding,
+  and errors name the range: `instant out of range: years
+  -100000000000 to 100000000000`. Within it, every instant, date, and
+  duration is exact to the nanosecond; tests round-trip text, offsets,
+  and arithmetic at both ends and at points spread across the range.
+- **The Gregorian calendar, proleptic.** It's a count of days before
+  1582, and in deep time a label, not anything people wrote; but it's
+  well defined at any year, so dates never become imprecise. The
+  calendar drifts from the seasons over millions of years, and Earth's
+  days lengthen; those are time scales' concerns (below), not the
+  count's.
 
-1. **Keep years 1 to 9999.** No work, and std's `Date` stays the civil
-   date. Misses the goal.
-2. **Temporal's range** (about ±271,821 years). Matches JS, but it's an
-   arbitrary line (10⁸ days of milliseconds in a double) and still
-   short of geology or astronomy.
-3. **Years ±999,999,999, as java.time's `LocalDate`.** Instants and
-   durations keep their shape (`Int64` seconds and `Int` nanos), with
-   wider bounds; years stay an `Int`; dates need a class of Solstia's
-   own, since std's `Date` can't hold them on Python or C#.
-4. **Instants to `Int64`'s limit** (±292 billion years) with dates
-   narrower. Then an instant may have no date, which breaks the
-   "every value converts" rule calendaring relies on.
-5. **Big integers.** Temper has none; a pure Temper one would be slow
-   on every backend, for ranges no calendar needs.
-6. **`Float64` seconds or Julian dates.** Inexact (see above); a
-   conversion for science, not a core type.
+Past the range, a later big integer could extend it without a format
+change: text already has no year limit but the 12 digits read, and
+JSON is the text.
 
-## Recommendation
+## Representation
 
-**Option 3.** One range for every type: years -999,999,999 to
-999,999,999, and instants from -999999999-01-01T00:00:00Z to
-999999999-12-31T23:59:59.999999999Z (seconds -31,557,014,135,683,200
-to 31,556,889,832,780,799, a 292nd of `Int64`'s reach, so sums of two
-in-range values never wrap). It's the widest range where:
+- `Instant` and `Duration`: as before, `Int64` seconds and `Int`
+  nanoseconds, with wider bounds.
+- `PlainDate`, Solstia's own date (JS Temporal's name): `year` an
+  `Int64`, `month` and `day` `Int`s, replacing std's `Date`, which
+  can't hold years outside 1 to 9999 on Python or C#. `fromDate` and
+  `toDate` convert; `toDate` throws outside years 1 to 9999 on every
+  backend, so every language agrees.
+- Epoch days are `Int64`s.
+- Hinnant's algorithms run in `Int`s for years to about ±1 million;
+  past those, whole 400-year eras (146,097 days each) come off first
+  in `Int64`s, so the algorithm is exact over the range with no
+  `Int64` division on the common path.
 
-- years, months, days, and every time field stay an `Int`, so text,
-  fields, and comparisons cost nothing more than today;
-- the calendar's arithmetic stays in `Int` but for one step. Hinnant's
-  algorithms count 400-year eras, and ±999,999,999 years is ±2.5
-  million eras, so era and day-of-era stay `Int`, and only
-  `era * 146097 + dayOfEra` is `Int64`. Converting an instant to a
-  date is already `Int64` division today;
-- instants keep nanoseconds exactly, as java.time does at the same
-  range;
-- the representation could still widen later (option 4) without a
-  format change.
+### Cost per backend
 
-Cost per backend: two or three more `Int64` operations per date to
-instant conversion, nothing on parsing, formatting, or comparing
-fields. That's noise in C++, C#, Java, Rust, and Lua 5.4; small in
-Python and JS next to the work already done; and a few allocations in
-Lua 5.1 and LuaJIT, which already allocate for every instant.
+`Int64` is native in C++, C#, Java, Rust, and Lua 5.3 and up; a Python
+`int` with wrapping helpers; a JS `bigint`; and in Lua 5.1 and LuaJIT
+a table of two halves, so each operation allocates. Instants already
+paid for `Int64` seconds; the range adds a few comparisons and
+conversions per date. Parsing and formatting an instant and a date,
+before and after, on the same machine (noisy; ranges of runs):
+
+| Backend | Years 1 to 9999 | This range |
+| --- | --- | --- |
+| JavaScript (Node) | 3.3 to 3.4 µs | 2.4 to 2.5 µs |
+| Python 3.12 | 64 to 69 µs | 68 to 74 µs |
+| LuaJIT | 17 to 20 µs | 23 to 27 µs |
+| Lua 5.1 | 350 to 370 µs | 390 to 420 µs |
+
+JavaScript got faster, since std's `Date` cost more there than the
+`Int64` checks; LuaJIT pays most, for its `Int64` tables (native
+`int64_t` cdata in Temper's LuaJIT runtime would help every library).
+C++, C#, Java, and Rust pay a few machine instructions.
 
 ## Text
 
-- **Years 0000 to 9999:** four digits, as now; year 0 becomes valid.
-  RFC 3339 is exactly these years.
-- **Other years:** ISO 8601's expanded form with a sign and at least
-  six digits, as JS Temporal writes them (`+010000-01-01`,
-  `-000001-12-31`), and up to nine (`-999999999-01-01`). Read the same:
-  a sign and six to nine digits; `-000000` is an error, as in
-  Temporal. java.time differs: it writes a sign only past four digits
-  (`+10000`, `-0001`); whether to read that form too is a detail for
-  the chunk.
+- **Years 0000 to 9999:** four digits. RFC 3339 is exactly these years,
+  and year 0 is valid.
+- **Other years:** ISO 8601's expanded form, a sign and at least six
+  digits, as JS Temporal writes them (`+010000-01-01`,
+  `-000001-12-31`, `-13800000000-01-01`). Read: a sign and 6 to 12
+  digits; in the basic form, the year is all the date's digits but
+  the last four (`-0000440315`). A sign with years 0 to 9999 reads too
+  (`+002026-12-31`), but `-000000` is an error, as in Temporal.
+  java.time's `+10000` and `-0001` aren't read: one form, as strict as
+  Temporal.
 - **Astronomical numbering:** year 0 is 1 BCE and -1 is 2 BCE, as
-  ISO 8601, Temporal, and java.time count. The calendar stays the
-  proleptic Gregorian: dates before 1582 are a count, not what people
-  wrote then.
+  ISO 8601, Temporal, and java.time count.
 - **RFC 3339 users** (Celvet's CEL timestamps, protobuf) check years 0
   or 1 to 9999 themselves; a strict RFC 3339 option can come if
   callers want one.
 
-## Scientific time
+## Scientific time and leap seconds
 
-- **Now (with the range):** nothing more. Instants stay UTC without
-  leap seconds (POSIX time, as Temporal and java.time), proleptic
-  before 1972, which is what calendaring wants and what science
-  converts from.
-- **Phase 4:** the leap second table (1972 on, with its expiry) and
-  TAI, TT (TAI + 32.184 s exactly), and GPS as types of their own
-  (the plan's "separate what differs"), each the same `Int64` seconds
-  and nanos on its own scale, so leap seconds (23:59:60) exist there.
-  Julian and modified Julian dates exactly as a day number and
-  nanoseconds, with `Float64` conversions for those who want them.
+- **Now:** instants are UTC without leap seconds (POSIX time, as
+  Temporal and java.time), proleptic before 1972, which is what
+  calendaring wants and what science converts from. Second 60 reads
+  as 59.
+- **Leap seconds, later (wanted, also for modern uses):** UTC with leap
+  seconds as a time scale of its own, beside TAI, TT (TAI + 32.184 s
+  exactly), and GPS (the plan's "separate what differs"): each the
+  same `Int64` seconds and nanos, counted on its scale, so the shape
+  and range don't change. A leap second table (1972 on, both signs,
+  since a negative one may come, with the table's expiry) converts
+  between scales; on the UTC scale 23:59:60 exists, so its text reads
+  and writes second 60, and a minute may have 59, 60, or 61 seconds.
+  Instants and civil types stay leap-free, so calendaring is
+  unchanged. Planned for phase 4, or sooner if wanted.
+- **Also later:** Julian and modified Julian dates exactly as a day
+  number and nanoseconds, with `Float64` conversions for those who
+  want them.
 - **Left out:** UT1 and ΔT (need IERS data or models), TDB and TCB
   (need ephemeris series), the rubber seconds of 1961 to 1971 UTC,
   and non-Gregorian calendars, as the plan says.
-
-## What changes in phase 1's API
-
-- A `PlainDate` class (`year`, `month`, `day`, all `Int`), Temporal's
-  name, replacing std's `Date` in `PlainDateTime.date`,
-  `Clock.today`, `epochDay`, and `dateOfEpochDay`, with
-  `PlainDate.fromDate(date)` and `toDate()` (which throws outside
-  years 1 to 9999) for std interop. `compareDates` becomes
-  `PlainDate.compare`, with `equals`.
-- `epochDay` gives an `Int64`; `dateOfEpochDay` takes one.
-- `minYear` and `maxYear` become ±999,999,999; the instant and
-  duration bounds and their messages follow.
-- Parsers and formatters gain expanded years.
-- The plan's decisions 1 and 2 change; the "Toward std/temporal"
-  section's split on range becomes real.
-
-About one chunk: a new class with its tests, calendar and text changes,
-and new conformance cases (Temporal's and java.time's expanded-year
-examples).
