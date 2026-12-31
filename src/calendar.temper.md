@@ -76,6 +76,11 @@ are its own, and convert to and from std's.
         this.day = day;
       }
 
+      /** As the constructor, with an `Int` year (±2.1 billion), so `PlainDate.fromFields(2026, 12, 31)` needs no `i64`. */
+      public static fromFields(year: Int, month: Int, day: Int): PlainDate throws SolstiaError {
+        try new PlainDate(year.toInt64(), month, day)
+      }
+
       /** std's date as Solstia's: every one is in range. */
       public static fromDate(date: Date): PlainDate {
         new PlainDate(date.year.toInt64(), date.month, date.day) orelse panic()
@@ -314,6 +319,12 @@ too, and order by year, month, and day.
       assert(PlainDate.compare(date(-1i64, 12, 31), date(0i64, 1, 1)) == -1);
       assert(PlainDate.compare(date(1i64, 1, 1), date(1i64, 1, 1)) == 0);
       assert(date(-5i64, 3, 1).equals(date(-5i64, 3, 1)));
+      assert((PlainDate.fromFields(2026, 12, 31) orelse panic()).equals(d));
+      assert((PlainDate.fromFields(-44, 3, 15) orelse panic()).toString() == "-000044-03-15");
+      assert((PlainDate.fromFields(-2_147_483_647 - 1, 1, 1) orelse panic()).year == -2_147_483_648i64);
+      assert((PlainDate.fromFields(2_147_483_647, 12, 31) orelse panic()).toString() == "+2147483647-12-31");
+      assert(message { try PlainDate.fromFields(2023, 2, 29) } == "day out of range for 2023-02: 1 to 28");
+      assert(message { try PlainDate.fromFields(2023, 13, 1) } == "month out of range: 1 to 12");
       assert(!date(-5i64, 3, 1).equals(date(5i64, 3, 1)));
       assert(!date(5i64, 3, 1).equals(date(5i64, 3, 2)));
     }

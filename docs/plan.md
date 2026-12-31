@@ -1,8 +1,9 @@
 # Plan
 
 Solstia is time in pure Temper: one source, the same results in C++,
-C#, Java, JavaScript, Lua, Python, and Rust. Phase 1 is built (see
-[Status](#status)); the rest is a plan, and open to change.
+C#, Java, JavaScript, Lua, Python, and Rust. Phase 1 and phase 2's
+zones are built (see [Status](#status)); the rest is a plan, and open
+to change.
 
 ## Why
 
@@ -55,6 +56,16 @@ Built and tested on all seven backends, plus Temper's interpreter, Lua
 - **Clocks** (`clock.temper.md`): a `Clock` interface with `now()` and
   `today(offset)`, the system clock connected on every backend, and a
   fixed clock for tests.
+- **Zones** (`zones.temper.md`, and the generated `tzdb.temper.md`):
+  the tz database 2026f, all 345 zones and 253 links with full
+  history, packed by `scripts/tzdb.py` (113 KB of source); `TimeZone`
+  (`fromId`, `fromOffset`, `offsetAt`, `abbreviationAt`,
+  `possibleInstants`, `instantOf`), `Disambiguation`, and
+  `ZonedDateTime` (instant, zone, date-time, offset, abbreviation, and
+  RFC 9557 text out). Before a zone's first transition, its first
+  offset (local mean time); after its last, its POSIX rule, to the end
+  of the range. Checked against Python's `zoneinfo` on the same data
+  (`tzdb-oracle.temper.md`, generated).
 
 ## Decisions
 
@@ -120,6 +131,23 @@ Built and tested on all seven backends, plus Temper's interpreter, Lua
     [tz-size](tz-size.md)). std likely shouldn't, since it wants small
     JS by default: host databases where there are any, and a smaller
     table, if any, where not.
+13. **`Int` years in factories** (Tom, 2026-12-31: "ok to need to say
+    2026i64", with helpers that don't): constructors take the fields'
+    own types (`new PlainDate(2026i64, 12, 31)`), and `fromFields`
+    takes an `Int` year (±2.1 billion), so common dates need no suffix:
+    `PlainDate.fromFields(2026, 12, 31)`,
+    `PlainDateTime.fromFields(2026, 12, 31, 9, 30)`. Temper's
+    `@overload` would give the two forms different names in every
+    backend (`fromFieldsInt`, `from_fields_int64`), and C++, C#, Java,
+    Python, Rust, and Lua callers can already pass a plain `2026` to
+    the constructor; JavaScript's `bigint` years are the other reason
+    for the factory.
+14. **Gaps and overlaps** as JS Temporal resolves them, with its four
+    choices and its default, `compatible` (also java.time's and RFC
+    5545's): a skipped wall time moves ahead by the gap, a repeated one
+    takes the earlier instant; `earlier`, `later`, and `reject` say
+    otherwise. Zone ids match exactly (Temporal ignores case), and a
+    link keeps its own id, as in Temporal and java.time.
 
 ## Toward std/temporal
 
@@ -160,13 +188,17 @@ it may part ways with std where their goals differ (Tom, 2026-12-31):
 
 ## Later phases
 
-2. **Zones.** A generator from a pinned release of the tz database
-   (github.com/eggert/tz, public domain) to compact tables, decoded
-   lazily, one zone at a time; a zone provider interface with host
-   providers where hosts have a database; `ZonedDateTime`; gaps and
-   folds with an explicit choice (compatible, earlier, later, reject);
-   RFC 9557 (`[Europe/Berlin]`). Celvet, a Temper CEL library, then
-   uses Solstia's zones. Site: a parser playground and a DST-gap explorer.
+2. **Zones.** Built: the generator, tables, `TimeZone`, gaps and
+   folds, and `ZonedDateTime` with RFC 9557 text out. Left: reading
+   RFC 9557 (`2026-12-31T09:00:00-05:00[Europe/Berlin]`, with its
+   offset checked against the zone's) and JSON for `ZonedDateTime`,
+   its `compare` and `equals` (by instant, then id; Temper has no
+   string order yet), zoned arithmetic (a day later at the same wall
+   time), a zone's next and previous transitions, a zone provider
+   interface with host providers where hosts have a database, and
+   whether `fromId` ignores case. Celvet, a Temper CEL library, then
+   uses Solstia's zones. Site: a parser playground and a DST-gap
+   explorer.
 3. **Calendar arithmetic.** Periods (`P1Y2M3D`), constrain or reject
    at month ends, differences, ISO week dates, ordinal dates,
    year-months and month-days, intervals, locale-free format patterns.

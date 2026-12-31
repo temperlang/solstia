@@ -7,13 +7,17 @@ timestamp a Python service accepts is one a Lua gateway and a browser
 accept too, with the same instant, the same errors, and the same text
 back. It's pure Temper, but for one clock call per language.
 
-**Status: early; phase 1 of [the plan](docs/plan.md) is done.** What
-works now, over years -100 billion to +100 billion (seven times the
-universe's age either way): instants, exact durations, UTC offsets, plain dates, times,
-and date-times, offset date-times, RFC 3339 and ISO 8601 text (extended
-and basic, fractions, offsets, leap seconds), JSON, and clocks,
-including a fixed one for tests. Time zones come next. Solstia stays
-beta until Temper's translations reach 1.0, and the API will change.
+**Status: early; phase 1 of [the plan](docs/plan.md) is done, and
+phase 2's time zones have begun.** What works now, over years -100
+billion to +100 billion (seven times the universe's age either way):
+instants, exact durations, UTC offsets, plain dates, times, and
+date-times, offset date-times, RFC 3339 and ISO 8601 text (extended
+and basic, fractions, offsets, leap seconds), JSON, clocks, including
+a fixed one for tests, and time zones: the whole tz database (2026f),
+every zone and link with its full history, bundled, so every language
+gives the same answers, with gaps and overlaps resolved as you choose.
+Solstia stays beta until Temper's translations reach 1.0, and the API
+will change.
 
 Solstia is also a proving ground for Temper's std/temporal: its value
 types are shaped so std can adopt them with little change, though the
@@ -50,7 +54,17 @@ parseInstant("1985-02-29T00:00:00Z");
 // Years past 9999 and before 0, exact to the nanosecond.
 (try parseInstant("-13800000000-01-01T00:00:00.000000001Z")).seconds;
 // -435485999767219200
-(try new PlainDate(-44i64, 3, 15)).toString();   // "-000044-03-15", 44 BCE
+(try PlainDate.fromFields(-44, 3, 15)).toString();   // "-000044-03-15", 44 BCE
+(try new PlainDate(-13_800_000_000i64, 1, 1)).year;  // Int64 years, past Int's 2.1 billion
+
+// Time zones, from the tz database, with their history and future rules.
+let ny = try TimeZone.fromId("America/New_York");
+(try i.toZonedDateTime(ny)).toString();   // "1996-12-19T19:39:57-05:00[America/New_York]"
+let gap = try PlainDateTime.fromFields(2026, 3, 8, 2, 30);   // clocks skip 2:00 to 3:00
+(try gap.atZone(ny)).toString();          // "2026-03-08T03:30:00-04:00[America/New_York]"
+(try gap.atZone(ny, Disambiguation.earlier)).abbreviation;   // "EST", at 1:30
+gap.atZone(ny, Disambiguation.reject);
+// throws "local time skipped in America/New_York: 2026-03-08T02:30:00"
 
 // A clock you can fix in tests, and the system's.
 let clock: Clock = new FixedClock(i);
@@ -76,7 +90,12 @@ Tests sit beside the code in each `src/*.temper.md` file: RFC 3339's
 examples (section 5.8), ISO 8601's forms of the same values, epoch
 seconds and days checked against Python's `datetime`, round trips
 through every form, every error's message and position, arithmetic at
-both ends of the range, and JSON.
+both ends of the range, JSON, and zones' hard cases (New York, London,
+Lord Howe's half hour, Samoa's skipped day, Casablanca, Dublin's
+negative daylight time). Generated oracle cases check every zone
+against Python's `zoneinfo` on the same tz data: every transition a
+second before, at, and after, the edges of every gap and overlap,
+samples from 1800 to 2100, and the far past and future.
 
 ## Development
 
@@ -93,14 +112,22 @@ Or on every backend:
 
 Source files in `src/` are literate Markdown: `calendar.temper.md` has
 the Gregorian calendar, `PlainDate`, and epoch days, `values.temper.md` the value
-types, `text.temper.md` parsing and formatting, and `clock.temper.md`
-clocks. The system clock's host code, one small function per
+types, `text.temper.md` parsing and formatting, `clock.temper.md`
+clocks, and `zones.temper.md` time zones. `tzdb.temper.md` (the zone
+data) and `tzdb-oracle.temper.md` (its tests) are generated from a
+checkout of [the tz database](https://github.com/eggert/tz) at the
+release CI pins:
+
+    make -C path/to/tz VERSION=2026f zic
+    uv run scripts/tzdb.py --tz path/to/tz
+ The system clock's host code, one small function per
 language, is beside them (`__connected__.py`, `_connected.js`,
 `SolstiaConnected.java`, and so on).
 
 CI ([test.yml](.github/workflows/test.yml)) runs the tests on every
 backend, and on Lua 5.1 and LuaJIT, with Temper's compiler built from
-a pinned commit.
+a pinned commit, and checks that the generated files match the pinned
+tz release.
 
 ## License
 

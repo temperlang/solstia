@@ -2,7 +2,28 @@
 
 How big phase 2's zone tables would be, measured against tz 2026f,
 and what other libraries ship. For the plan's open question on how
-much history to bundle.
+much history to bundle, now decided: the full history (decision 12).
+
+## Built
+
+`scripts/tzdb.py` packs the default build as estimated below, in
+varints of five bits per character rather than base64 of bytes, with
+the rule pre-parsed to numbers: `src/tzdb.temper.md` is 113 KB, of
+which ids are 9 KB. Solstia's generated code, without tests, before
+and after zones (the data, `TimeZone`, and `ZonedDateTime`):
+
+| Backend | Before | After | Growth |
+| --- | --- | --- | --- |
+| C++ (`init.cpp`, `init.hpp`) | 113 KB | 255 KB | 142 KB |
+| C# | 76 KB | 205 KB | 129 KB |
+| Java | 81 KB | 208 KB | 127 KB |
+| JavaScript | 67 KB | 196 KB | 128 KB |
+| Lua | 81 KB | 212 KB | 131 KB |
+| Python | 55 KB | 180 KB | 124 KB |
+| Rust (`mod.rs`) | 93 KB | 277 KB | 184 KB |
+
+The oracle tests (`src/tzdb-oracle.temper.md`, 1.4 MB) go only into
+each backend's tests.
 
 ## What others ship
 
@@ -27,8 +48,8 @@ zone's offsets (with abbreviations from a shared table), its
 transitions as deltas in minutes (seconds where needed) packed with
 the offset's index in varints, and the POSIX rule for the future, all
 in base64 so every backend's source can hold it. Zones that agree over
-the kept span share one string. The script is a sketch, not part of
-the repo yet.
+the kept span share one string. These estimates came from a sketch;
+the built generator is above.
 
 tz 2026f, default build (345 zones, 253 links):
 

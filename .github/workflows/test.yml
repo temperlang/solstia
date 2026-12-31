@@ -2,7 +2,8 @@ name: test
 
 # Solstia's Temper tests on every backend, Lua's on Lua 5.4, 5.1, and
 # LuaJIT, with Temper's compiler built from source at the pinned
-# TEMPEST_COMMIT.
+# TEMPEST_COMMIT; and a check that the time zone tables are what the
+# pinned tz release gives.
 
 on:
   push:
@@ -64,6 +65,31 @@ jobs:
           name: temper
           path: ${{ runner.temp }}/temper-bin/temper
           retention-days: 3
+
+  # The time zone tables and their oracle tests, regenerated from the
+  # pinned tz release with that release's own zic and Python 3.11's
+  # zoneinfo, must match what's committed, byte for byte.
+  tzdb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: eggert/tz
+          ref: a6cb1a1cebcc96269a02b25323c1a9424e3349a8 # 2026f
+          path: .tz
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      # No tags in a shallow checkout, so the release is named here.
+      - run: make -C .tz -s VERSION=2026f zic
+      - run: uv run --python 3.11 scripts/tzdb.py --tz .tz
+      - run: git diff --exit-code -- src
 
   test:
     name: test (${{ matrix.backend }})
