@@ -35,3 +35,17 @@ the tz database (https://github.com/eggert/tz), compiled by that
 release's zic; the tz database is in the public domain. The expected
 values in src/tzdb-oracle.temper.md come from Python's zoneinfo module
 reading the same compiled data.
+
+==============================================================================
+Natural Earth
+==============================================================================
+
+site/data/zones-map.json is packed by scripts/mapdata.py from Natural
+Earth's time zones (ne_10m_time_zones) and 1:110m coastlines
+(ne_110m_coastline), from github.com/nvkelso/natural-earth-vector at
+commit ca96624a56bd078437bca8184e78163e5039ad19: rings simplified,
+coordinates rounded to 0.1° and delta-encoded. Made with Natural Earth.
+Natural Earth's data is in the public domain; see
+https://www.naturalearthdata.com/about/terms-of-use/. Its cities are
+each tz zone's principal location, from zone1970.tab in release 2026f
+of the tz database (public domain).

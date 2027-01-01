@@ -102,6 +102,16 @@ didn't have then is an error, and the calendar annotation, if any,
 must be `[u-ca=iso8601]` (see
 [zoned date-times](src/zoned.temper.md#reading)).
 
+## Tour and site
+
+[`demos/`](demos/README.md) has a small command, `sol`, in all seven
+languages, which CI runs on the same command lines and checks each
+prints exactly the same text. The [site](site/) runs Solstia's
+JavaScript build in the browser: a time zone map and converter, a
+month calendar with its transitions, and a text reader, all checked
+against the tour's transcript when it's built (see
+[the site plan](docs/site-plan.md)).
+
 ## Tests
 
 Tests sit beside the code in each `src/*.temper.md` file: RFC 3339's
@@ -146,8 +156,8 @@ language, is beside them (`__connected__.py`, `_connected.js`,
 
 CI ([test.yml](.github/workflows/test.yml)) runs the tests on every
 backend, and on Lua 5.1 and LuaJIT, with Temper's compiler built from
-a pinned commit, and checks that the generated files match the pinned
-tz release.
+a pinned commit, checks that the generated files match the pinned
+tz release, runs the tour in each language, and builds the site.
 
 ## License
 
