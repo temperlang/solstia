@@ -38,7 +38,8 @@ after it.
   durations (a day isn't always 24 hours), so `P1D` is an error.
 
 - **Zoned date-times:** RFC 9557's, a date-time and offset as above
-  with a zone in brackets, are in [zones](zones.temper.md#reading).
+  with a zone in brackets, are in
+  [zoned date-times](zoned.temper.md#reading).
 
 Errors are `InvalidTimeText`s: a message with the position, in code
 points, where reading stopped.

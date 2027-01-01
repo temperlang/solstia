@@ -56,11 +56,11 @@ Built and tested on all seven backends, plus Temper's interpreter, Lua
 - **Clocks** (`clock.temper.md`): a `Clock` interface with `now()` and
   `today(offset)`, the system clock connected on every backend, and a
   fixed clock for tests.
-- **Zones** (`zones.temper.md`, and the generated `tzdb.temper.md`):
-  the tz database 2026f, all 345 zones and 253 links with full
-  history, packed by `scripts/tzdb.py` (113 KB of source); `TimeZone`
-  (`fromId`, `fromOffset`, `offsetAt`, `abbreviationAt`,
-  `possibleInstants`, `instantOf`, `nextTransition`,
+- **Zones** (`zones.temper.md`, `zoned.temper.md`, and the generated
+  `tzdb.temper.md`): the tz database 2026f, all 345 zones and 253
+  links with full history, packed by `scripts/tzdb.py` (113 KB of
+  source); `TimeZone` (`fromId`, `fromOffset`, `offsetAt`,
+  `abbreviationAt`, `possibleInstants`, `instantOf`, `nextTransition`,
   `previousTransition`), `Disambiguation`, and `ZonedDateTime`
   (instant, zone, date-time, offset, abbreviation; RFC 9557 text both
   ways and JSON, `compare` and `equals`, exact and calendar

@@ -99,7 +99,8 @@ Zoned date-times are RFC 9557's: a date-time, its offset (or none, or
 `Z`), and a tz id or offset in brackets,
 `2026-03-08T03:30:00-04:00[America/New_York]`; an offset the zone
 didn't have then is an error, and the calendar annotation, if any,
-must be `[u-ca=iso8601]` (see [zones](src/zones.temper.md#reading)).
+must be `[u-ca=iso8601]` (see
+[zoned date-times](src/zoned.temper.md#reading)).
 
 ## Tests
 
@@ -131,10 +132,11 @@ Or on every backend:
 Source files in `src/` are literate Markdown: `calendar.temper.md` has
 the Gregorian calendar, `PlainDate`, and epoch days, `values.temper.md` the value
 types, `text.temper.md` parsing and formatting, `clock.temper.md`
-clocks, and `zones.temper.md` time zones. `tzdb.temper.md` (the zone
-data) and `tzdb-oracle.temper.md` (its tests) are generated from a
-checkout of [the tz database](https://github.com/eggert/tz) at the
-release CI pins:
+clocks, `zones.temper.md` time zones, and `zoned.temper.md` zoned
+date-times and RFC 9557 text. `tzdb.temper.md` (the zone data) and
+`tzdb-oracle.temper.md` (its tests) are generated from a checkout of
+[the tz database](https://github.com/eggert/tz) at the release CI
+pins:
 
     make -C path/to/tz VERSION=2026f zic
     uv run scripts/tzdb.py --tz path/to/tz
