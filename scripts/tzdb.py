@@ -18,6 +18,8 @@ that release's own zic into slim TZif files, then writes:
   gap's and overlap's edges, sampled instants and wall times across
   1800 to 2100, before the first transition, and in the far future
   (by the rules' 400-year period, since Python's years end at 9999).
+  Since every change before 2041 is there at -1 s and 0, the tests also
+  check each case's next and previous transitions against them.
 
 Only the standard library; the output is the same bytes on Python 3.11
 and later.

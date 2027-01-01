@@ -407,13 +407,18 @@ shows it: `2026-12-30T09:30:00`.
         this.time = time;
       }
 
-      /** Throws an `InvalidTimeValue` for a field out of range. */
-      public static fromFields(
-        year: Int, month: Int, day: Int, hour: Int = 0, minute: Int = 0, second: Int = 0, nanosecond: Int = 0,
+      /** From its fields, with an `Int` year as `PlainDate.ymd`; throws an `InvalidTimeValue` for a field out of range. */
+      public static ymdHms(
+        year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int = 0, nanosecond: Int = 0,
       ): PlainDateTime throws SolstiaError {
         let date = try new PlainDate(year.toInt64(), month, day);
         new PlainDateTime(date, try new PlainTime(hour, minute, second, nanosecond))
       }
+
+      /** As `PlainDate`'s, at the same time. */
+      public plusDays(days: Int): PlainDateTime throws SolstiaError { new PlainDateTime(try date.plusDays(days), time) }
+      public plusMonths(months: Int): PlainDateTime throws SolstiaError { new PlainDateTime(try date.plusMonths(months), time) }
+      public plusYears(years: Int): PlainDateTime throws SolstiaError { new PlainDateTime(try date.plusYears(years), time) }
 
       /** The date-time at `offset`, a moment on the timeline. */
       public atOffset(offset: UtcOffset): OffsetDateTime { new OffsetDateTime(this, offset) }
@@ -641,26 +646,32 @@ Offsets are less than a day either way.
 Date-times have the dates' range, and order by date, then time.
 
     test("plain date-times") {
-      let dt = PlainDateTime.fromFields(2026, 12, 30, 9, 30) orelse panic();
+      let dt = PlainDateTime.ymdHms(2026, 12, 30, 9, 30) orelse panic();
       assert(dt.date.year == 2026i64 && dt.date.month == 12 && dt.date.day == 30);
       assert(dt.time.hour == 9 && dt.time.minute == 30 && dt.time.second == 0 && dt.time.nanosecond == 0);
       assert(new PlainDateTime(new PlainDate(2026i64, 1, 1) orelse panic()).toString() == "2026-01-01T00:00:00");
-      assert((PlainDateTime.fromFields(0, 12, 31, 23, 59) orelse panic()).toString() == "0000-12-31T23:59:00");
-      assert((PlainDateTime.fromFields(-44, 3, 15, 12) orelse panic()).toString() == "-000044-03-15T12:00:00");
+      assert((PlainDateTime.ymdHms(0, 12, 31, 23, 59) orelse panic()).toString() == "0000-12-31T23:59:00");
+      assert((PlainDateTime.ymdHms(-44, 3, 15, 12, 0) orelse panic()).toString() == "-000044-03-15T12:00:00");
       assert(dateTime(date(100_000_000_000i64, 12, 31), 23, 59, 59, 999_999_999).toString() == "+100000000000-12-31T23:59:59.999999999");
       assert(message { new PlainDateTime(try new PlainDate(100_000_000_001i64, 1, 1)) } == "date out of range: years -100000000000 to 100000000000");
       assert(message { new PlainDateTime(try new PlainDate(-100_000_000_001i64, 12, 31)) } == "date out of range: years -100000000000 to 100000000000");
-      assert((PlainDateTime.fromFields(-2_147_483_647 - 1, 1, 1) orelse panic()).toString() == "-2147483648-01-01T00:00:00");
-      assert((PlainDateTime.fromFields(2_147_483_647, 12, 31, 23) orelse panic()).date.year == 2_147_483_647i64);
-      assert(message { try PlainDateTime.fromFields(2023, 2, 29) } == "day out of range for 2023-02: 1 to 28");
-      assert(message { try PlainDateTime.fromFields(2023, 13, 1) } == "month out of range: 1 to 12");
-      assert(message { try PlainDateTime.fromFields(2023, 1, 1, 24) } == "hour out of range: 0 to 23");
-      let later = PlainDateTime.fromFields(2026, 12, 30, 9, 30, 0, 1) orelse panic();
+      assert((PlainDateTime.ymdHms(-2_147_483_647 - 1, 1, 1, 0, 0) orelse panic()).toString() == "-2147483648-01-01T00:00:00");
+      assert((PlainDateTime.ymdHms(2_147_483_647, 12, 31, 23, 0) orelse panic()).date.year == 2_147_483_647i64);
+      assert(message { try PlainDateTime.ymdHms(2023, 2, 29, 0, 0) } == "day out of range for 2023-02: 1 to 28");
+      assert(message { try PlainDateTime.ymdHms(2023, 13, 1, 0, 0) } == "month out of range: 1 to 12");
+      assert(message { try PlainDateTime.ymdHms(2023, 1, 1, 24, 0) } == "hour out of range: 0 to 23");
+      let later = PlainDateTime.ymdHms(2026, 12, 30, 9, 30, 0, 1) orelse panic();
       assert(PlainDateTime.compare(dt, later) == -1);
       assert(PlainDateTime.compare(later, dt) == 1);
-      assert(PlainDateTime.compare(PlainDateTime.fromFields(2027, 1, 1) orelse panic(), later) == 1);
-      assert(PlainDateTime.compare(dt, PlainDateTime.fromFields(2026, 12, 30, 9, 30) orelse panic()) == 0);
-      assert(PlainDateTime.compare(PlainDateTime.fromFields(-1, 12, 31, 23) orelse panic(), PlainDateTime.fromFields(0, 1, 1) orelse panic()) == -1);
+      assert(PlainDateTime.compare(PlainDateTime.ymdHms(2027, 1, 1, 0, 0) orelse panic(), later) == 1);
+      assert(PlainDateTime.compare(dt, PlainDateTime.ymdHms(2026, 12, 30, 9, 30) orelse panic()) == 0);
+      assert(PlainDateTime.compare(PlainDateTime.ymdHms(-1, 12, 31, 23, 0) orelse panic(), PlainDateTime.ymdHms(0, 1, 1, 0, 0) orelse panic()) == -1);
+      // Calendar arithmetic keeps the time.
+      let end = PlainDateTime.ymdHms(2026, 1, 31, 23, 59, 59, 999_999_999) orelse panic();
+      assert((end.plusDays(1) orelse panic()).toString() == "2026-02-01T23:59:59.999999999");
+      assert((end.plusMonths(1) orelse panic()).toString() == "2026-02-28T23:59:59.999999999");
+      assert((end.plusYears(-1) orelse panic()).toString() == "2025-01-31T23:59:59.999999999");
+      assert(message { try dateTime(date(100_000_000_000i64, 12, 31)).plusDays(1) } == "date out of range: years -100000000000 to 100000000000");
     }
 
 An offset date-time is an instant and the offset it was seen at; RFC
@@ -669,7 +680,7 @@ An offset date-time is an instant and the offset it was seen at; RFC
 
     test("offset date-times") {
       let pst = UtcOffset.fromHours(-8) orelse panic();
-      let odt = (PlainDateTime.fromFields(1996, 12, 19, 16, 39, 57) orelse panic()).atOffset(pst);
+      let odt = (PlainDateTime.ymdHms(1996, 12, 19, 16, 39, 57) orelse panic()).atOffset(pst);
       let i = odt.toInstant() orelse panic();
       assert(parts(i) == "851042397 0");
       let again = i.toOffsetDateTime(pst) orelse panic();
@@ -679,7 +690,7 @@ An offset date-time is an instant and the offset it was seen at; RFC
       assert(OffsetDateTime.compare(odt, utc) == -1);
       assert(OffsetDateTime.compare(utc, odt) == 1);
       assert(OffsetDateTime.compare(odt, odt) == 0);
-      let earlier = (PlainDateTime.fromFields(1996, 12, 20) orelse panic()).atOffset(UtcOffset.utc);
+      let earlier = (PlainDateTime.ymdHms(1996, 12, 20, 0, 0) orelse panic()).atOffset(UtcOffset.utc);
       assert(OffsetDateTime.compare(earlier, odt) == -1);
       let east = UtcOffset.fromHours(1) orelse panic();
       let west = UtcOffset.fromHours(-5) orelse panic();
@@ -693,7 +704,7 @@ An offset date-time is an instant and the offset it was seen at; RFC
       assert(message { try past.toInstant() } == "instant out of range: years -100000000000 to 100000000000");
       let before = dateTime(date(-100_000_000_000i64, 1, 1)).atOffset(east);
       assert(message { try before.toInstant() } == "instant out of range: years -100000000000 to 100000000000");
-      let tenThousand = (PlainDateTime.fromFields(9999, 12, 31, 23) orelse panic()).atOffset(west);
+      let tenThousand = (PlainDateTime.ymdHms(9999, 12, 31, 23, 0) orelse panic()).atOffset(west);
       assert((tenThousand.toInstant() orelse panic()).toString() == "+010000-01-01T04:00:00Z");
     }
 
@@ -714,15 +725,15 @@ at the same offset, as in java.time, not the same instant elsewhere.
       assert(t.equals(new PlainTime(9, 30, 0, 1) orelse panic()));
       assert(!t.equals(new PlainTime(9, 30) orelse panic()));
       assert(!t.equals(new PlainTime(9, 31, 0, 1) orelse panic()));
-      let dt = PlainDateTime.fromFields(2026, 12, 31, 9, 30) orelse panic();
-      assert(dt.equals(PlainDateTime.fromFields(2026, 12, 31, 9, 30) orelse panic()));
-      assert(!dt.equals(PlainDateTime.fromFields(2026, 12, 30, 9, 30) orelse panic()));
-      assert(!dt.equals(PlainDateTime.fromFields(2026, 12, 31, 9, 30, 1) orelse panic()));
-      let utc = (PlainDateTime.fromFields(1996, 12, 20, 0, 39, 57) orelse panic()).atOffset(UtcOffset.utc);
-      let pst = (PlainDateTime.fromFields(1996, 12, 19, 16, 39, 57) orelse panic()).atOffset(UtcOffset.fromHours(-8) orelse panic());
+      let dt = PlainDateTime.ymdHms(2026, 12, 31, 9, 30) orelse panic();
+      assert(dt.equals(PlainDateTime.ymdHms(2026, 12, 31, 9, 30) orelse panic()));
+      assert(!dt.equals(PlainDateTime.ymdHms(2026, 12, 30, 9, 30) orelse panic()));
+      assert(!dt.equals(PlainDateTime.ymdHms(2026, 12, 31, 9, 30, 1) orelse panic()));
+      let utc = (PlainDateTime.ymdHms(1996, 12, 20, 0, 39, 57) orelse panic()).atOffset(UtcOffset.utc);
+      let pst = (PlainDateTime.ymdHms(1996, 12, 19, 16, 39, 57) orelse panic()).atOffset(UtcOffset.fromHours(-8) orelse panic());
       assert((utc.toInstant() orelse panic()).equals(pst.toInstant() orelse panic()));
       assert(!utc.equals(pst) && !pst.equals(utc));
-      assert(pst.equals((PlainDateTime.fromFields(1996, 12, 19, 16, 39, 57) orelse panic()).atOffset(new UtcOffset(-28800) orelse panic())));
+      assert(pst.equals((PlainDateTime.ymdHms(1996, 12, 19, 16, 39, 57) orelse panic()).atOffset(new UtcOffset(-28800) orelse panic())));
       assert(!utc.equals(dt.atOffset(UtcOffset.utc)));
     }
 

@@ -58,21 +58,21 @@ zone's data, so keep the zone to use it again.
       private abbreviations: List<String>;
       private times: List<Int64>;
       private types: List<Int>;
-      // The rule for the future: the standard type, and, with daylight
-      // time, its type and when it starts and ends each year, each a day
-      // (POSIX's `Mm.w.d`, packed as `(m - 1) * 35 + (w - 1) * 7 + d`) and
-      // a local time in seconds.
-      private rule: List<Int>;
+      private rule: ZoneRule;
 
+      // Takes the rule's encoded text, not a `ZoneRule`: the pinned C#
+      // backend makes private constructors public, and a public one can't
+      // take an internal type (t300). Once the pin has Temper's #733, this
+      // can take the `ZoneRule` itself.
       private constructor(
-        id: String, offsets: List<Int>, abbreviations: List<String>, times: List<Int64>, types: List<Int>, rule: List<Int>,
+        id: String, offsets: List<Int>, abbreviations: List<String>, times: List<Int64>, types: List<Int>, rule: String,
       ) {
         this.id = id;
         this.offsets = offsets;
         this.abbreviations = abbreviations;
         this.times = times;
         this.types = types;
-        this.rule = rule;
+        this.rule = ZoneRule.read(new Digits(rule), offsets);
       }
 
       /** Throws an `InvalidTimeValue` for an id the tz database doesn't have; ids match exactly. */
@@ -97,22 +97,13 @@ zone's data, so keep the zone to use it again.
           times.add(t);
           types.add(readSmall(r));
         }
-        let standard = readSmall(r) - 1;
-        let daylight = readSmall(r) - 1;
-        let rule = if (daylight < 0) {
-          [standard]
-        } else {
-          let startDay = readSmall(r);
-          let startTime = unflagSigned(readSmall(r));
-          let endDay = readSmall(r);
-          [standard, daylight, startDay, startTime, endDay, unflagSigned(readSmall(r))]
-        };
-        new TimeZone(id, offsets.toList(), abbreviations.toList(), times.toList(), types.toList(), rule)
+        new TimeZone(id, offsets.toList(), abbreviations.toList(), times.toList(), types.toList(), r.text.slice(r.at, r.text.end))
       }
 
       /** A zone always at `offset`, whose id and abbreviation are the offset's text. */
       public static fromOffset(offset: UtcOffset): TimeZone {
-        new TimeZone(offset.toString(), [offset.seconds], [offset.toString()], [], [], [0])
+        // `BA`: standard type 0, no daylight time.
+        new TimeZone(offset.toString(), [offset.seconds], [offset.toString()], [], [], "BA")
       }
 
       /** Every id `fromId` knows, zones and links, sorted. */
@@ -152,6 +143,66 @@ zone's data, so keep the zone to use it again.
         try new Instant(seconds, dateTime.time.nanosecond)
       }
 
+## Transitions
+
+      /** The first instant after `instant` at which the offset here changes, or null if it never does again. */
+      public nextTransition(instant: Instant): Instant? {
+        let s = instant.seconds;
+        let n = times.length;
+        // The listed transitions after it, then the rule's after the last.
+        var lo = 0;
+        var hi = n;
+        while (lo < hi) {
+          let mid = (lo + hi) / 2;
+          if (times[mid] <= s) { lo = mid + 1; } else { hi = mid; }
+        }
+        for (var k = lo; k < n; k += 1) {
+          if (changesAt(times[k])) { return new Instant(times[k]) orelse panic(); }
+        }
+        let floor = if (n > 0) { times[n - 1] } else { minInstantSeconds - 1i64 };
+        let after = if (floor > s) { floor } else { s };
+        if (n > 0 && floor + 1i64 > s && changesAt(floor + 1i64)) { return new Instant(floor + 1i64) orelse panic(); }
+        let year = utcYear(after);
+        for (var y = year; y <= year + 2i64 && y <= maxYear; y += 1i64) {
+          for (let t of rule.changesIn(y)) {
+            if (t > after && t <= maxInstantSeconds && changesAt(t)) { return new Instant(t) orelse panic(); }
+          }
+        }
+        null
+      }
+
+      /** The last instant before `instant` at which the offset here changed, or null if it never did. */
+      public previousTransition(instant: Instant): Instant? {
+        // The last whole second before the instant.
+        let limit = if (instant.nanos > 0) { instant.seconds } else { instant.seconds - 1i64 };
+        let n = times.length;
+        let floor = if (n > 0) { times[n - 1] } else { minInstantSeconds - 1i64 };
+        if (limit > floor) {
+          let year = utcYear(limit);
+          for (var y = year; y >= year - 2i64 && y >= minYear; y -= 1i64) {
+            let changes = rule.changesIn(y);
+            for (var k = changes.length - 1; k >= 0; k -= 1) {
+              let t = changes[k];
+              if (t <= limit && t > floor && t >= minInstantSeconds && changesAt(t)) { return new Instant(t) orelse panic(); }
+            }
+          }
+          if (n > 0 && floor + 1i64 <= limit && changesAt(floor + 1i64)) { return new Instant(floor + 1i64) orelse panic(); }
+        }
+        // The listed transitions at or before the limit.
+        var lo = 0;
+        var hi = n;
+        while (lo < hi) {
+          let mid = (lo + hi) / 2;
+          if (times[mid] <= limit) { lo = mid + 1; } else { hi = mid; }
+        }
+        for (var k = lo - 1; k >= 0; k -= 1) {
+          if (changesAt(times[k])) { return new Instant(times[k]) orelse panic(); }
+        }
+        null
+      }
+
+      private changesAt(seconds: Int64): Boolean { offsets[typeAt(seconds)] != offsets[typeAt(seconds - 1i64)] }
+
 A wall time's instants are among those its offsets a day before and
 after give (JS Temporal finds a gap's offsets the same way): an offset is
 never a day or more, and a zone's changes are days apart (at least a
@@ -180,7 +231,7 @@ before it. Times may be a day outside the instant range.
       private typeAt(seconds: Int64): Int {
         let n = times.length;
         if (n > 0 && seconds < times[0]) { return 0; }
-        if (n == 0 || seconds > times[n - 1]) { return ruleTypeAt(seconds); }
+        if (n == 0 || seconds > times[n - 1]) { return rule.typeAt(seconds); }
         var lo = 0;
         var hi = n - 1;
         while (lo < hi) {
@@ -189,6 +240,55 @@ before it. Times may be a day outside the instant range.
         }
         types[lo]
       }
+    }
+
+## The rule for the future
+
+After a zone's last listed transition, the tz database's POSIX rule:
+a standard type, and, with daylight time, its type and when it starts
+and ends each year, each a day (POSIX's `Mm.w.d`, packed as
+`(m - 1) * 35 + (w - 1) * 7 + d`) and a local time in seconds.
+
+    class ZoneRule {
+      private standard: Int;
+      private standardOffset: Int;
+      // -1 without daylight time.
+      private daylight: Int;
+      private daylightOffset: Int;
+      private startDay: Int;
+      private startTime: Int;
+      private endDay: Int;
+      private endTime: Int;
+
+      private constructor(
+        standard: Int, standardOffset: Int, daylight: Int, daylightOffset: Int,
+        startDay: Int, startTime: Int, endDay: Int, endTime: Int,
+      ) {
+        this.standard = standard;
+        this.standardOffset = standardOffset;
+        this.daylight = daylight;
+        this.daylightOffset = daylightOffset;
+        this.startDay = startDay;
+        this.startTime = startTime;
+        this.endDay = endDay;
+        this.endTime = endTime;
+      }
+
+      /** Always the type `standard`, at `offset`. */
+      public static fixed(standard: Int, offset: Int): ZoneRule {
+        new ZoneRule(standard, offset, -1, offset, 0, 0, 0, 0)
+      }
+
+      /** The rule in a zone's data, whose types have these `offsets`. */
+      public static read(r: Digits, offsets: List<Int>): ZoneRule {
+        let standard = readSmall(r) - 1;
+        let daylight = readSmall(r) - 1;
+        if (daylight < 0) { return ZoneRule.fixed(standard, offsets[standard]); }
+        let startDay = readSmall(r);
+        let startTime = unflagSigned(readSmall(r));
+        let endDay = readSmall(r);
+        new ZoneRule(standard, offsets[standard], daylight, offsets[daylight], startDay, startTime, endDay, unflagSigned(readSmall(r)))
+      }
 
 Daylight time by the rule, in the instant's year in UTC, as Python's
 `zoneinfo` counts: it starts at its local standard time and ends at
@@ -196,25 +296,54 @@ its local daylight time. Where it ends before it starts in the year
 (the southern hemisphere's summers, and Dublin's winters), it's
 daylight time outside the span between.
 
-      private ruleTypeAt(seconds: Int64): Int {
-        if (rule.length == 1) { return rule[0]; }
-        let clamped = if (seconds < minInstantSeconds) {
-          minInstantSeconds
-        } else if (seconds > maxInstantSeconds) {
-          maxInstantSeconds
-        } else {
-          seconds
-        };
-        let year = (dateOfEpochDay(floorDivide64(clamped, secondsPerDay64)) orelse panic()).year;
-        let start = ruleSeconds(year, rule[2], rule[3]) - offsets[rule[0]].toInt64();
-        let end = ruleSeconds(year, rule[4], rule[5]) - offsets[rule[1]].toInt64();
-        let daylight = if (start < end) {
+      public typeAt(seconds: Int64): Int {
+        if (daylight < 0) { return standard; }
+        let year = utcYear(seconds);
+        let start = startOf(year);
+        let end = endOf(year);
+        let isDaylight = if (start < end) {
           start <= seconds && seconds < end
         } else {
           !(end <= seconds && seconds < start)
         };
-        if (daylight) { rule[1] } else { rule[0] }
+        if (isDaylight) { daylight } else { standard }
       }
+
+Where `typeAt` may change in a year: daylight time's start and end,
+and, since each year is read by itself, the year's first second; in
+order, each once.
+
+      public changesIn(year: Int64): List<Int64> {
+        if (daylight < 0) { return []; }
+        let first = daysFromCivil(year, 1, 1) * secondsPerDay64;
+        let next = daysFromCivil(year + 1i64, 1, 1) * secondsPerDay64;
+        let a = startOf(year);
+        let b = endOf(year);
+        let earlier = if (a < b) { a } else { b };
+        let later = if (a < b) { b } else { a };
+        let out = new ListBuilder<Int64>();
+        out.add(first);
+        if (earlier > first && earlier < next) { out.add(earlier); }
+        if (later > earlier && later > first && later < next) { out.add(later); }
+        out.toList()
+      }
+
+      private startOf(year: Int64): Int64 { ruleSeconds(year, startDay, startTime) - standardOffset.toInt64() }
+      private endOf(year: Int64): Int64 { ruleSeconds(year, endDay, endTime) - daylightOffset.toInt64() }
+    }
+
+The year in UTC of a time in seconds, which may be a day outside the
+instant range.
+
+    let utcYear(seconds: Int64): Int64 {
+      let clamped = if (seconds < minInstantSeconds) {
+        minInstantSeconds
+      } else if (seconds > maxInstantSeconds) {
+        maxInstantSeconds
+      } else {
+        seconds
+      };
+      (dateOfEpochDay(floorDivide64(clamped, secondsPerDay64)) orelse panic()).year
     }
 
 A wall time as seconds since the epoch, read as if in UTC.
@@ -350,6 +479,7 @@ An instant in a zone, with the date-time, offset, and abbreviation
 seen there: `2026-03-08T03:30:00-04:00[America/New_York]`, as RFC 9557
 writes it.
 
+    @json
     export class ZonedDateTime {
       public instant: Instant;
       public zone: TimeZone;
@@ -369,11 +499,189 @@ writes it.
 
       public toOffsetDateTime(): OffsetDateTime { new OffsetDateTime(dateTime, offset) }
 
+Exact durations add to the instant; days, months, and years to the
+wall time, which the zone then reads as `disambiguation` says (see
+[arithmetic](#arithmetic)).
+
+      /** The instant `duration` later, here. */
+      public plus(duration: Duration): ZonedDateTime throws SolstiaError { try new ZonedDateTime(try instant.plus(duration), zone) }
+
+      /** The instant `duration` earlier, here. */
+      public minus(duration: Duration): ZonedDateTime throws SolstiaError { try new ZonedDateTime(try instant.minus(duration), zone) }
+
+      /** The same wall time `days` later, here, as `disambiguation` says for gaps and overlaps. */
+      public plusDays(days: Int, disambiguation: Disambiguation = Disambiguation.compatible): ZonedDateTime throws SolstiaError {
+        try (try dateTime.plusDays(days)).atZone(zone, disambiguation)
+      }
+
+      /** The same wall time `months` later, on the same day or the month's last. */
+      public plusMonths(months: Int, disambiguation: Disambiguation = Disambiguation.compatible): ZonedDateTime throws SolstiaError {
+        try (try dateTime.plusMonths(months)).atZone(zone, disambiguation)
+      }
+
+      /** The same wall time `years` later, on the same day or, from February 29th, the 28th. */
+      public plusYears(years: Int, disambiguation: Disambiguation = Disambiguation.compatible): ZonedDateTime throws SolstiaError {
+        try (try dateTime.plusYears(years)).atZone(zone, disambiguation)
+      }
+
+      /** By instant, then by zone id, in code-point order. */
+      public static compare(a: ZonedDateTime, b: ZonedDateTime): Int {
+        let instants = Instant.compare(a.instant, b.instant);
+        if (instants != 0) { return instants; }
+        let ids = a.zone.id <=> b.zone.id;
+        if (ids < 0) { -1 } else if (ids > 0) { 1 } else { 0 }
+      }
+
+      /** The same instant in a zone of the same id, as `compare` gives 0. */
+      public equals(other: ZonedDateTime): Boolean { instant.equals(other.instant) && zone.id == other.zone.id }
+
       /** With the offset as digits, even for UTC (`+00:00`), and the zone's id in brackets. */
       public toString(): String {
         "${plainDateTimeText(dateTime.date, dateTime.time, defaultOptions)}${offsetText(offset.seconds, false)}[${zone.id}]"
       }
+
+      public encodeToJson(p: JsonProducer): Void { p.stringValue(toString()); }
+
+      public static decodeFromJson(t: JsonSyntaxTree, ic: InterchangeContext): ZonedDateTime throws JsonError {
+        if (t is JsonString) {
+          parseZonedDateTime(t.content) orelse throw new JsonShapeError("expected ZonedDateTime")
+        } else {
+          throw new JsonShapeError("expected ZonedDateTime")
+        }
+      }
     }
+
+### Reading
+
+RFC 9557's text: an RFC 3339 date-time, as [text](text.temper.md#whats-read)
+reads one, then its zone in brackets, then any annotations.
+
+- **The offset** must be one the zone has at that wall time, which
+  also picks the instant in an overlap; any other is an error, as JS
+  Temporal's `offset: 'reject'`, its default, has it. An offset written
+  to the minute (`-04:56`, as RFC 3339 and Temporal write them) matches
+  the zone's rounded to the minute (`-04:56:02`, New York's local mean
+  time); one with seconds must match exactly.
+- **`Z`, or `-00:00`**, which RFC 9557 makes the same, gives the
+  instant exactly, at whatever offset the zone has then.
+- **No offset** reads the wall time as `disambiguation` says.
+- **The zone:** a tz id, matched exactly, or an offset, `[+05:30]`;
+  a `!` before it, RFC 9557's "critical", changes nothing.
+- **Annotations** after it, `[key=value]`: `u-ca` (the calendar) must
+  be `iso8601`; others are ignored, unless critical (`[!key=value]`),
+  which is an error, as RFC 9557 asks.
+
+Every error is an `InvalidTimeText`; those of the zone or the range
+come at position 0.
+
+    export let parseZonedDateTime(text: String, disambiguation: Disambiguation = Disambiguation.compatible): ZonedDateTime throws SolstiaError {
+      let r = new Reader(text);
+      let c = r.cps;
+      let dateTime = try readDateTime(r);
+      let offsetStart = r.at;
+      let hasOffset = isOffsetStart(r);
+      var offset = 0;
+      var exact = false;
+      var toMinute = false;
+      if (hasOffset) {
+        let utcSign = c[r.at] != char'+';
+        offset = try readOffset(r, if (r.basic) { basicForm } else { extendedForm });
+        exact = utcSign && offset == 0;
+        // Hours and minutes, or hours alone, but no seconds.
+        toMinute = r.at - offsetStart <= (if (r.basic) { 5 } else { 6 });
+      }
+      try expect(r, char'[', "'['");
+      if (r.at < c.length && c[r.at] == char'!') { r.at += 1; }
+      let idStart = r.at;
+      let zone = if (r.at < c.length && (c[r.at] == char'+' || c[r.at] == char'-')) {
+        let seconds = try readOffset(r, eitherForm);
+        TimeZone.fromOffset(new UtcOffset(seconds) orelse panic())
+      } else {
+        while (r.at < c.length && c[r.at] != char']') { r.at += 1; }
+        if (r.at == idStart) { throw textError("expected a time zone", idStart); }
+        if (!(r.at < c.length)) { throw textError("expected ']'", r.at); }
+        let id = textBetween(c, idStart, r.at);
+        TimeZone.fromId(id) orelse throw textError("unknown time zone: ${id}", idStart)
+      };
+      try expect(r, char']', "']'");
+      while (r.at < c.length && c[r.at] == char'[') { try readAnnotation(r); }
+      try readEnd(r);
+      let found = do {
+        if (exact) {
+          new ZonedDateTime(new OffsetDateTime(dateTime, UtcOffset.utc).toInstant(), zone)
+        } else if (hasOffset) {
+          zonedWithOffset(dateTime, zone, offset, toMinute)
+        } else {
+          dateTime.atZone(zone, disambiguation)
+        }
+      } catch (e) {
+        throw textError(e.message, 0)
+      };
+      if (found == null) {
+        throw textError("offset ${offsetText(offset, false)} doesn't match ${zone.id}", offsetStart);
+      }
+      found
+    }
+
+The wall time in the zone at the offset, or null if the zone hasn't
+that offset then.
+
+    let zonedWithOffset(dateTime: PlainDateTime, zone: TimeZone, offset: Int, toMinute: Boolean): ZonedDateTime? throws SolstiaError {
+      for (let i of try zone.possibleInstants(dateTime)) {
+        let seconds = zone.offsetAt(i).seconds;
+        if (seconds == offset || toMinute && roundToMinute(seconds) == offset) { return try new ZonedDateTime(i, zone); }
+      }
+      null
+    }
+
+To the nearest minute, halves away from zero, as JS Temporal rounds
+offsets.
+
+    let roundToMinute(seconds: Int): Int {
+      if (seconds < 0) { -roundToMinute(-seconds) } else { (seconds + 30) / 60 * 60 }
+    }
+
+    let textBetween(cps: List<Int>, start: Int, end: Int): String {
+      let out = new StringBuilder();
+      for (var k = start; k < end; k += 1) { out.appendCodePoint(cps[k]) orelse panic(); }
+      out.toString()
+    }
+
+An annotation, `[key=value]` or `[!key=value]`: a key of lower-case
+letters, digits, `_`, and `-`, starting with a letter or `_`, and a
+value of letters and digits, maybe in parts between `-`.
+
+    let readAnnotation(r: Reader): Void throws SolstiaError {
+      let c = r.cps;
+      r.at += 1;
+      let critical = r.at < c.length && c[r.at] == char'!';
+      if (critical) { r.at += 1; }
+      let keyStart = r.at;
+      if (!(r.at < c.length && (isLowerLetter(c[r.at]) || c[r.at] == char'_'))) {
+        throw textError("expected an annotation key", r.at);
+      }
+      while (r.at < c.length && (isLowerLetter(c[r.at]) || isDigit(c[r.at]) || c[r.at] == char'_' || c[r.at] == char'-')) {
+        r.at += 1;
+      }
+      let key = textBetween(c, keyStart, r.at);
+      try expect(r, char'=', "'='");
+      let valueStart = r.at;
+      while (true) {
+        if (!(r.at < c.length && isLetterOrDigit(c[r.at]))) { throw textError("expected an annotation value", r.at); }
+        while (r.at < c.length && isLetterOrDigit(c[r.at])) { r.at += 1; }
+        if (r.at < c.length && c[r.at] == char'-') { r.at += 1; } else { break; }
+      }
+      let value = textBetween(c, valueStart, r.at);
+      try expect(r, char']', "']'");
+      if (key == "u-ca") {
+        if (value != "iso8601") { throw textError("only the iso8601 calendar", valueStart); }
+      } else if (critical) {
+        throw textError("unknown critical annotation: ${key}", keyStart);
+      }
+    }
+
+    let isLowerLetter(c: Int): Boolean { c >= char'a' && c <= char'z' }
+    let isLetterOrDigit(c: Int): Boolean { isLowerLetter(c) || c >= char'A' && c <= char'Z' || isDigit(c) }
 
 ## Tests
 
@@ -560,10 +868,236 @@ Instants and date-times convert to zoned date-times directly.
       let ny = zone("America/New_York");
       let i = utcInstant("2026-12-31T17:00:00Z");
       assert((i.toZonedDateTime(ny) orelse panic()).toString() == "2026-12-31T12:00:00-05:00[America/New_York]");
-      let dt = PlainDateTime.fromFields(2026, 3, 8, 2, 30) orelse panic();
+      let dt = PlainDateTime.ymdHms(2026, 3, 8, 2, 30) orelse panic();
       assert((dt.atZone(ny) orelse panic()).toString() == "2026-03-08T03:30:00-04:00[America/New_York]");
       assert((dt.atZone(ny, Disambiguation.earlier) orelse panic()).toString() == "2026-03-08T01:30:00-05:00[America/New_York]");
       assert(message { try dt.atZone(ny, Disambiguation.reject) } == "local time skipped in America/New_York: 2026-03-08T02:30:00");
+    }
+
+### Reading RFC 9557
+
+A zoned date-time reads back from its text, and the offset picks the
+instant in an overlap. An offset the zone doesn't have at that wall
+time is an error, as in JS Temporal by default; without one, the wall
+time is read as `disambiguation` says; and with `Z`, the instant is
+exact, whatever the zone's offset.
+
+    let parsedText(text: String, d: Disambiguation = Disambiguation.compatible): String {
+      do { parseZonedDateTime(text, d).toString() } catch (e) { e.message }
+    }
+
+    test("reading zoned date-times") {
+      for (let t of [
+        "2026-03-08T03:30:00-04:00[America/New_York]", "2026-07-04T12:00:00-04:00[US/Eastern]",
+        "2026-07-04T12:00:00.5-04:00[America/New_York]", "2027-01-01T01:30:00+05:30[+05:30]",
+        "2026-12-31T20:00:00+00:00[+00:00]", "2026-12-31T20:00:00+00:00[UTC]",
+        "1800-01-01T00:00:00-04:56:02[America/New_York]", "-100000000000-01-01T09:18:59+09:18:59[Asia/Tokyo]",
+        "+100000000000-12-31T18:59:59.999999999-05:00[America/New_York]",
+      ]) {
+        assert(parsedText(t) == t) { parsedText(t) };
+      }
+      let ny = "2026-07-04T12:00:00-04:00[America/New_York]";
+      assert(parsedText("2026-07-04T12:00-04:00[America/New_York]") == ny);
+      assert(parsedText("2026-07-04 12:00:00-04:00[!America/New_York]") == ny);
+      assert(parsedText("20260704T120000-0400[America/New_York]") == ny);
+      assert(parsedText("2026-07-04T16:00:00Z[America/New_York]") == ny);
+      assert(parsedText("2026-07-04t16:00:00z[America/New_York]") == ny);
+      assert(parsedText("2026-07-04T16:00:00-00:00[America/New_York]") == ny);
+      assert(parsedText("2026-07-04T12:00:00[America/New_York]") == ny);
+      assert(parsedText("2027-01-01T01:30:00+05:30[+0530]") == "2027-01-01T01:30:00+05:30[+05:30]");
+      // In an overlap, the offset says which; in a gap, the disambiguation.
+      assert((parseZonedDateTime("2026-11-01T01:30:00-04:00[America/New_York]") orelse panic()).instant.toString() == "2026-11-01T05:30:00Z");
+      assert((parseZonedDateTime("2026-11-01T01:30:00-05:00[America/New_York]") orelse panic()).instant.toString() == "2026-11-01T06:30:00Z");
+      assert(parsedText("2026-11-01T01:30:00[America/New_York]", Disambiguation.later) == "2026-11-01T01:30:00-05:00[America/New_York]");
+      assert(parsedText("2026-03-08T02:30:00[America/New_York]") == "2026-03-08T03:30:00-04:00[America/New_York]");
+      assert(parsedText("2026-03-08T02:30:00[America/New_York]", Disambiguation.earlier) == "2026-03-08T01:30:00-05:00[America/New_York]");
+      assert(parsedText("2026-03-08T02:30:00[America/New_York]", Disambiguation.reject) == "local time skipped in America/New_York: 2026-03-08T02:30:00 at 0");
+      // Offsets the zone doesn't have then.
+      assert(parsedText("2026-07-04T12:00:00-05:00[America/New_York]") == "offset -05:00 doesn't match America/New_York at 19");
+      assert(parsedText("2026-03-08T02:30:00-05:00[America/New_York]") == "offset -05:00 doesn't match America/New_York at 19");
+      assert(parsedText("2026-03-08T02:30:00-05:00[America/New_York]", Disambiguation.later) == "offset -05:00 doesn't match America/New_York at 19");
+      assert(parsedText("2027-01-01T01:30:00+05:00[+05:30]") == "offset +05:00 doesn't match +05:30 at 19");
+      assert(parsedText("2026-07-04T12:00:00+00:00[America/New_York]") == "offset +00:00 doesn't match America/New_York at 19");
+      // An offset written to the minute matches the zone's rounded, as JS
+      // Temporal writes them; one with seconds must match exactly.
+      assert(parsedText("1800-01-01T00:00:00-04:56[America/New_York]") == "1800-01-01T00:00:00-04:56:02[America/New_York]");
+      assert(parsedText("18000101T000000-0456[America/New_York]") == "1800-01-01T00:00:00-04:56:02[America/New_York]");
+      assert(parsedText("1800-01-01T00:00:00-00:01[Europe/London]") == "1800-01-01T00:00:00-00:01:15[Europe/London]");
+      assert(parsedText("1880-01-01T00:00:00+09:19[Asia/Tokyo]") == "1880-01-01T00:00:00+09:18:59[Asia/Tokyo]");
+      assert(parsedText("1880-01-01T00:00:00+09:18[Asia/Tokyo]") == "offset +09:18 doesn't match Asia/Tokyo at 19");
+      assert(parsedText("1800-01-01T00:00:00-04:57[America/New_York]") == "offset -04:57 doesn't match America/New_York at 19");
+      assert(parsedText("1800-01-01T00:00:00-04:56:00[America/New_York]") == "offset -04:56 doesn't match America/New_York at 19");
+      // Annotations after the zone: the ISO calendar, and others unless critical.
+      assert(parsedText("2026-07-04T12:00:00-04:00[America/New_York][u-ca=iso8601]") == ny);
+      assert(parsedText("2026-07-04T12:00:00-04:00[America/New_York][!u-ca=iso8601][foo=bar-Baz9][_x-1=2]") == ny);
+      assert(parsedText("2026-07-04T12:00:00-04:00[America/New_York][u-ca=gregory]") == "only the iso8601 calendar at 49");
+      assert(parsedText("2026-07-04T12:00:00-04:00[America/New_York][!foo=bar]") == "unknown critical annotation: foo at 45");
+      assert(parsedText("2026-07-04T12:00:00-04:00[America/New_York][Foo=bar]") == "expected an annotation key at 44");
+      assert(parsedText("2026-07-04T12:00:00-04:00[America/New_York][foo]") == "expected '=' at 47");
+      assert(parsedText("2026-07-04T12:00:00-04:00[America/New_York][foo=]") == "expected an annotation value at 48");
+      assert(parsedText("2026-07-04T12:00:00-04:00[America/New_York][foo=a-]") == "expected an annotation value at 50");
+      assert(parsedText("2026-07-04T12:00:00-04:00[America/New_York][foo=bar") == "expected ']' at 51");
+      assert(parsedText("2026-07-04T12:00:00-04:00[America/New_York][UTC]") == "expected an annotation key at 44");
+      // The zone itself.
+      assert(parsedText("2026-07-04T12:00:00-04:00") == "expected '[' at 25");
+      assert(parsedText("2026-07-04T12:00:00-04:00[]") == "expected a time zone at 26");
+      assert(parsedText("2026-07-04T12:00:00-04:00[!]") == "expected a time zone at 27");
+      assert(parsedText("2026-07-04T12:00:00-04:00[America/New_York") == "expected ']' at 42");
+      assert(parsedText("2026-07-04T12:00:00-04:00[Mars/Olympus_Mons]") == "unknown time zone: Mars/Olympus_Mons at 26");
+      assert(parsedText("2026-07-04T12:00:00-04:00[america/new_york]") == "unknown time zone: america/new_york at 26");
+      assert(parsedText("2026-07-04T12:00:00-04:00[America/New_York]x") == "unexpected text at 43");
+      assert(parsedText("2027-01-01T01:30:00+05:30[+5]") == "expected 2 digits at 27");
+      assert(parsedText("2027-01-01T01:30:00+05:30[+05:30x]") == "expected ']' at 32");
+      assert(parsedText("2026-07-04T12:00:00-04[America/New_York]") == ny);
+      assert(parsedText("2026-07-04T12:00:00+24:00[America/New_York]") == "offset hours out of range: 00 to 23 at 20");
+      assert(parsedText("2026-02-30T12:00:00-05:00[America/New_York]") == "day out of range for 2026-02: 01 to 28 at 8");
+      // Past the ends of the range.
+      assert(parsedText("+100000000000-12-31T23:59:59Z[Asia/Tokyo]") == "date out of range: years -100000000000 to 100000000000 at 0");
+      assert(parsedText("+100000000000-12-31T23:59:59-05:00[America/New_York]") == "instant out of range: years -100000000000 to 100000000000 at 0");
+      // Errors are text errors, with the position.
+      let position = do { parseZonedDateTime("2026-07-04T12:00:00-05:00[America/New_York]"); 0 } catch (e) { if (e is InvalidTimeText) { e.position } else { -1 } };
+      assert(position == 19) { position.toString() };
+    }
+
+JSON is the same text.
+
+    test("zoned date-times in JSON") {
+      let a = ZonedDateTime.jsonAdapter();
+      assert(jsonBack(a, "\"2026-07-04T12:00-04:00[US/Eastern]\"") == "\"2026-07-04T12:00:00-04:00[US/Eastern]\"");
+      assert(jsonBack(a, "\"2026-11-01T01:30:00-05:00[America/New_York]\"") == "\"2026-11-01T01:30:00-05:00[America/New_York]\"");
+      assert(jsonError(a, "\"2026-07-04T12:00:00-05:00[America/New_York]\"") == "expected ZonedDateTime");
+      assert(jsonError(a, "\"2026-07-04T12:00:00-04:00\"") == "expected ZonedDateTime");
+      assert(jsonError(a, "0") == "expected ZonedDateTime");
+    }
+
+### Order and equality
+
+By instant, then by zone id, in code-point order: the same instant in
+two zones isn't equal, as in JS Temporal, whose `compare` looks at the
+instant alone.
+
+    let zdt(text: String): ZonedDateTime { parseZonedDateTime(text) orelse panic() }
+
+    test("zoned date-time order") {
+      let ny = zdt("2026-11-01T01:30:00-04:00[America/New_York]");
+      let eastern = zdt("2026-11-01T01:30:00-04:00[US/Eastern]");
+      let later = zdt("2026-11-01T01:30:00-05:00[America/New_York]");
+      let utc = zdt("2026-11-01T05:30:00+00:00[UTC]");
+      let plus = zdt("2026-11-01T05:30:00+00:00[+00:00]");
+      assert(ZonedDateTime.compare(ny, eastern) == -1);
+      assert(ZonedDateTime.compare(eastern, ny) == 1);
+      assert(!ny.equals(eastern) && !eastern.equals(ny));
+      assert(ZonedDateTime.compare(ny, later) == -1 && ZonedDateTime.compare(later, ny) == 1);
+      assert(ZonedDateTime.compare(eastern, later) == -1);
+      assert(!ny.equals(later));
+      let again = zdt("2026-11-01T05:30:00Z[America/New_York]");
+      assert(ZonedDateTime.compare(ny, again) == 0 && ny.equals(again));
+      assert(ZonedDateTime.compare(plus, utc) == -1 && !plus.equals(utc));
+      assert(ZonedDateTime.compare(utc, ny) == 1);
+      let nano = zdt("2026-11-01T01:30:00.000000001-04:00[America/New_York]");
+      assert(ZonedDateTime.compare(ny, nano) == -1 && !ny.equals(nano));
+    }
+
+### Arithmetic
+
+Days, months, and years add to the wall time, which the zone then
+reads as `disambiguation` says, as JS Temporal adds them; exact
+durations add to the instant. A day later at noon, across New York's
+spring gap, is 23 hours on; 24 hours on is 1 p.m. Expected values from
+Python's `zoneinfo` (wall-clock `timedelta` addition, fold 0 for
+compatible and 1 for the other).
+
+    let zonedText(f: ZonedAttempt): String {
+      do { f().toString() } catch (e) { e.message }
+    }
+
+    @fun interface ZonedAttempt(): ZonedDateTime throws SolstiaError;
+
+    test("zoned arithmetic") {
+      let noon = zdt("2026-03-07T12:00:00-05:00[America/New_York]");
+      assert(zonedText { try noon.plusDays(1) } == "2026-03-08T12:00:00-04:00[America/New_York]");
+      assert(zonedText { try noon.plus(try parseDuration("PT24H")) } == "2026-03-08T13:00:00-04:00[America/New_York]");
+      let early = zdt("2026-03-07T02:30:00-05:00[America/New_York]");
+      assert(zonedText { try early.plusDays(1) } == "2026-03-08T03:30:00-04:00[America/New_York]");
+      assert(zonedText { try early.plusDays(1, Disambiguation.earlier) } == "2026-03-08T01:30:00-05:00[America/New_York]");
+      assert(zonedText { try early.plusDays(1, Disambiguation.reject) } == "local time skipped in America/New_York: 2026-03-08T02:30:00");
+      let before = zdt("2026-10-31T01:30:00-04:00[America/New_York]");
+      assert(zonedText { try before.plusDays(1) } == "2026-11-01T01:30:00-04:00[America/New_York]");
+      assert(zonedText { try before.plusDays(1, Disambiguation.later) } == "2026-11-01T01:30:00-05:00[America/New_York]");
+      let second = zdt("2026-11-01T01:30:00-05:00[America/New_York]");
+      assert(zonedText { try second.plusDays(1) } == "2026-11-02T01:30:00-05:00[America/New_York]");
+      assert(zonedText { try second.plusDays(-1) } == "2026-10-31T01:30:00-04:00[America/New_York]");
+      let first = zdt("2026-11-01T01:30:00-04:00[America/New_York]");
+      let hour = parseDuration("PT1H") orelse panic();
+      assert(zonedText { try first.plus(hour) } == "2026-11-01T01:30:00-05:00[America/New_York]");
+      assert(zonedText { try second.minus(hour) } == "2026-11-01T01:30:00-04:00[America/New_York]");
+      assert(zonedText { try zdt("2026-01-31T09:00:00-05:00[America/New_York]").plusMonths(1) } == "2026-02-28T09:00:00-05:00[America/New_York]");
+      assert(zonedText { try zdt("2026-02-08T02:30:00-05:00[America/New_York]").plusMonths(1) } == "2026-03-08T03:30:00-04:00[America/New_York]");
+      assert(zonedText { try zdt("2024-02-29T12:00:00-05:00[America/New_York]").plusYears(1) } == "2025-02-28T12:00:00-05:00[America/New_York]");
+      assert(zonedText { try zdt("2026-07-04T12:00:00-04:00[America/New_York]").plusYears(-1, Disambiguation.reject) } == "2025-07-04T12:00:00-04:00[America/New_York]");
+      // Samoa's skipped day.
+      let apia = zdt("2011-12-29T12:00:00-10:00[Pacific/Apia]");
+      assert(zonedText { try apia.plusDays(1) } == "2011-12-31T12:00:00+14:00[Pacific/Apia]");
+      assert(zonedText { try apia.plusDays(1, Disambiguation.earlier) } == "2011-12-29T12:00:00-10:00[Pacific/Apia]");
+      assert(zonedText { try apia.plus(try parseDuration("PT24H")) } == "2011-12-31T12:00:00+14:00[Pacific/Apia]");
+      // The ends of the range.
+      let last = zdt("+100000000000-12-31T12:00:00-05:00[America/New_York]");
+      assert(zonedText { try last.plus(try parseDuration("PT12H")) } == "instant out of range: years -100000000000 to 100000000000");
+      assert(zonedText { try last.plusDays(1) } == "date out of range: years -100000000000 to 100000000000");
+      assert(zonedText { try last.plus(try parseDuration("PT6H59M59.999999999S")) } == "+100000000000-12-31T18:59:59.999999999-05:00[America/New_York]");
+    }
+
+### Transitions
+
+    let transitionAfter(z: TimeZone, text: String): String {
+      let t = z.nextTransition(utcInstant(text));
+      if (t == null) { "none" } else { t.toString() }
+    }
+    let transitionBefore(z: TimeZone, text: String): String {
+      let t = z.previousTransition(utcInstant(text));
+      if (t == null) { "none" } else { t.toString() }
+    }
+
+Expected values from Python's `zoneinfo`, but for the far future, from
+the rule.
+
+    test("transitions") {
+      let ny = zone("America/New_York");
+      assert(transitionAfter(ny, "2026-01-01T00:00:00Z") == "2026-03-08T07:00:00Z");
+      assert(transitionBefore(ny, "2026-01-01T00:00:00Z") == "2025-11-02T06:00:00Z");
+      assert(transitionAfter(ny, "2026-03-08T07:00:00Z") == "2026-11-01T06:00:00Z");
+      assert(transitionBefore(ny, "2026-03-08T07:00:00Z") == "2025-11-02T06:00:00Z");
+      assert(transitionBefore(ny, "2026-03-08T07:00:00.000000001Z") == "2026-03-08T07:00:00Z");
+      assert(transitionAfter(ny, "2026-03-08T06:59:59.999999999Z") == "2026-03-08T07:00:00Z");
+      // EWT to EPT, in 1945, changed only the abbreviation.
+      assert(transitionAfter(ny, "1945-08-01T00:00:00Z") == "1945-09-30T06:00:00Z");
+      assert(transitionBefore(ny, "1945-08-01T00:00:00Z") == "1942-02-09T07:00:00Z");
+      assert(transitionAfter(ny, "1800-01-01T00:00:00Z") == "1883-11-18T17:00:00Z");
+      assert(transitionBefore(ny, "1800-01-01T00:00:00Z") == "none");
+      assert(transitionBefore(ny, "1883-11-18T17:00:00Z") == "none");
+      assert(transitionAfter(ny, "+99999999999-01-01T00:00:00Z") == "+99999999999-03-14T07:00:00Z");
+      assert(transitionBefore(ny, "+99999999999-01-01T00:00:00Z") == "+99999999998-11-01T06:00:00Z");
+      assert(transitionAfter(ny, "+100000000000-11-20T00:00:00Z") == "none");
+      assert(transitionBefore(ny, "+100000000000-12-31T23:59:59.999999999Z") == "+100000000000-11-05T06:00:00Z");
+      assert(transitionBefore(ny, "-100000000000-01-01T00:00:00Z") == "none");
+      let sydney = zone("Australia/Sydney");
+      assert(transitionAfter(sydney, "2026-12-31T00:00:00Z") == "2027-04-03T16:00:00Z");
+      assert(transitionBefore(sydney, "2027-01-01T00:00:00Z") == "2026-10-03T16:00:00Z");
+      let lordHowe = zone("Australia/Lord_Howe");
+      assert(transitionAfter(lordHowe, "2026-01-01T00:00:00Z") == "2026-04-04T15:00:00Z");
+      assert(transitionBefore(lordHowe, "2026-01-01T00:00:00Z") == "2025-10-04T15:30:00Z");
+      let dublin = zone("Europe/Dublin");
+      assert(transitionAfter(dublin, "2026-01-01T00:00:00Z") == "2026-03-29T01:00:00Z");
+      assert(transitionBefore(dublin, "2026-01-01T00:00:00Z") == "2025-10-26T01:00:00Z");
+      let apia = zone("Pacific/Apia");
+      assert(transitionAfter(apia, "2011-12-29T00:00:00Z") == "2011-12-30T10:00:00Z");
+      assert(transitionBefore(apia, "2011-12-29T00:00:00Z") == "2011-09-24T14:00:00Z");
+      let tokyo = zone("Asia/Tokyo");
+      assert(transitionAfter(tokyo, "2026-01-01T00:00:00Z") == "none");
+      assert(transitionBefore(tokyo, "2026-01-01T00:00:00Z") == "1951-09-08T15:00:00Z");
+      for (let z of [zone("UTC"), TimeZone.fromOffset(UtcOffset.fromHours(5, 30) orelse panic())]) {
+        assert(transitionAfter(z, "2026-01-01T00:00:00Z") == "none" && transitionBefore(z, "2026-01-01T00:00:00Z") == "none");
+      }
     }
 
 ### The oracle's cases
@@ -592,16 +1126,21 @@ zoned date-time, every disambiguation, and the possible instants.
       let r = new Digits(cases);
       var t = 0i64;
       let instants = readSmall(r);
+      let times = new ListBuilder<Int64>();
+      let offsets = new ListBuilder<Int>();
       for (var k = 0; k < instants; k += 1) {
         t += unzigzag64(readLarge(r));
         let offset = unflagSigned(readSmall(r));
         let abbreviation = abbreviations[readSmall(r)];
+        times.add(t);
+        offsets.add(offset);
         let i = new Instant(t) orelse panic();
         let got = do { new ZonedDateTime(i, z) } catch (e) { report.fail("${id} ${t.toString()}: ${e.message}"); continue; };
         if (got.offset.seconds != offset || got.abbreviation != abbreviation) {
           report.fail("${id} at ${i.toString()}: ${got.offset.toString()} ${got.abbreviation}, not ${offset.toString()} ${abbreviation}");
         }
       }
+      checkTransitions(id, z, times.toList(), offsets.toList(), report);
       var w = 0i64;
       let walls = readSmall(r);
       for (var k = 0; k < walls; k += 1) {
@@ -624,6 +1163,45 @@ zoned date-time, every disambiguation, and the possible instants.
           let rejected = do { z.instantOf(dt, Disambiguation.reject); false } catch (e) { true };
           if (!rejected) { report.fail("${label}: not rejected"); }
         }
+      }
+    }
+
+The instant cases have every change of offset or abbreviation before
+2041 a second before and at it, so there each case's next and previous
+transitions are the changes of offset among the cases; elsewhere, each
+change found is the next one a second before and the previous one just
+after.
+
+    let checkTransitions(id: String, z: TimeZone, times: List<Int64>, offsets: List<Int>, report: OracleReport): Void {
+      let complete = 2240611200i64; // 2041-01-01T00:00:00Z
+      let changes = new ListBuilder<Int64>();
+      for (var k = 1; k < times.length; k += 1) {
+        if (times[k] == times[k - 1] + 1i64 && offsets[k] != offsets[k - 1]) { changes.add(times[k]); }
+      }
+      let found = changes.toList();
+      for (let c of found) {
+        let after = z.nextTransition(new Instant(c - 1i64) orelse panic());
+        if (after == null || after.seconds != c || after.nanos != 0) { report.fail("${id}: no transition after ${(c - 1i64).toString()}"); }
+        let before = z.previousTransition(new Instant(c, 1) orelse panic());
+        if (before == null || before.seconds != c || before.nanos != 0) { report.fail("${id}: no transition before ${c.toString()}.000000001"); }
+      }
+      var j = 0;
+      for (let t of times) {
+        if (t >= complete) { break; }
+        while (j < found.length && found[j] <= t) { j += 1; }
+        let i = new Instant(t) orelse panic();
+        let after = z.nextTransition(i);
+        let wanted = if (j < found.length && found[j] < complete) { found[j] } else { complete };
+        let ok = if (wanted < complete) {
+          after != null && after.seconds == wanted
+        } else {
+          after == null || after.seconds >= complete
+        };
+        if (!ok) { report.fail("${id}: transition after ${i.toString()}"); }
+        let p = if (j > 0 && found[j - 1] == t) { j - 2 } else { j - 1 };
+        let before = z.previousTransition(i);
+        let okBefore = if (p >= 0) { before != null && before.seconds == found[p] } else { before == null };
+        if (!okBefore) { report.fail("${id}: transition before ${i.toString()}"); }
       }
     }
 

@@ -37,6 +37,9 @@ after it.
   (`.` or `,`, 1 to 9 digits). Years, months, weeks, and days aren't
   durations (a day isn't always 24 hours), so `P1D` is an error.
 
+- **Zoned date-times:** RFC 9557's, a date-time and offset as above
+  with a zone in brackets, are in [zones](zones.temper.md#reading).
+
 Errors are `InvalidTimeText`s: a message with the position, in code
 points, where reading stopped.
 

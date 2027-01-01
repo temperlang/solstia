@@ -76,8 +76,8 @@ are its own, and convert to and from std's.
         this.day = day;
       }
 
-      /** As the constructor, with an `Int` year (±2.1 billion), so `PlainDate.fromFields(2026, 12, 31)` needs no `i64`. */
-      public static fromFields(year: Int, month: Int, day: Int): PlainDate throws SolstiaError {
+      /** As the constructor, with an `Int` year (±2.1 billion), so `PlainDate.ymd(2026, 12, 31)` needs no `i64`. */
+      public static ymd(year: Int, month: Int, day: Int): PlainDate throws SolstiaError {
         try new PlainDate(year.toInt64(), month, day)
       }
 
@@ -92,6 +92,24 @@ are its own, and convert to and from std's.
           throw new InvalidTimeValue("date out of range for std's Date: years 1 to 9999");
         }
         new Date(year.toInt32() orelse panic(), month, day) orelse panic()
+      }
+
+      /** The date `days` later (earlier, if negative); throws an `InvalidTimeValue` past the years. */
+      public plusDays(days: Int): PlainDate throws SolstiaError {
+        try dateOfEpochDay(epochDay(this) + days.toInt64())
+      }
+
+      /** The date `months` later, the same day or the month's last; throws an `InvalidTimeValue` past the years. */
+      public plusMonths(months: Int): PlainDate throws SolstiaError {
+        let total = year * 12i64 + (month - 1).toInt64() + months.toInt64();
+        let newYear = floorDivide64(total, 12i64);
+        let newMonth = (total - newYear * 12i64).toInt32() orelse panic();
+        try constrained(newYear, newMonth + 1, day)
+      }
+
+      /** The date `years` later, the same day or, from February 29th, the 28th; throws an `InvalidTimeValue` past the years. */
+      public plusYears(years: Int): PlainDate throws SolstiaError {
+        try constrained(year + years.toInt64(), month, day)
       }
 
       /** By year, month, then day. */
@@ -119,6 +137,14 @@ are its own, and convert to and from std's.
           throw new JsonShapeError("expected PlainDate")
         }
       }
+    }
+
+A date, or the month's last day if `day` is past it.
+
+    let constrained(year: Int64, month: Int, day: Int): PlainDate throws SolstiaError {
+      if (year < minYear || year > maxYear) { throw dateRange(); }
+      let last = daysInMonth(year, month);
+      try new PlainDate(year, month, if (day > last) { last } else { day })
     }
 
 ## Epoch days
@@ -319,14 +345,53 @@ too, and order by year, month, and day.
       assert(PlainDate.compare(date(-1i64, 12, 31), date(0i64, 1, 1)) == -1);
       assert(PlainDate.compare(date(1i64, 1, 1), date(1i64, 1, 1)) == 0);
       assert(date(-5i64, 3, 1).equals(date(-5i64, 3, 1)));
-      assert((PlainDate.fromFields(2026, 12, 31) orelse panic()).equals(d));
-      assert((PlainDate.fromFields(-44, 3, 15) orelse panic()).toString() == "-000044-03-15");
-      assert((PlainDate.fromFields(-2_147_483_647 - 1, 1, 1) orelse panic()).year == -2_147_483_648i64);
-      assert((PlainDate.fromFields(2_147_483_647, 12, 31) orelse panic()).toString() == "+2147483647-12-31");
-      assert(message { try PlainDate.fromFields(2023, 2, 29) } == "day out of range for 2023-02: 1 to 28");
-      assert(message { try PlainDate.fromFields(2023, 13, 1) } == "month out of range: 1 to 12");
+      assert((PlainDate.ymd(2026, 12, 31) orelse panic()).equals(d));
+      assert((PlainDate.ymd(-44, 3, 15) orelse panic()).toString() == "-000044-03-15");
+      assert((PlainDate.ymd(-2_147_483_647 - 1, 1, 1) orelse panic()).year == -2_147_483_648i64);
+      assert((PlainDate.ymd(2_147_483_647, 12, 31) orelse panic()).toString() == "+2147483647-12-31");
+      assert(message { try PlainDate.ymd(2023, 2, 29) } == "day out of range for 2023-02: 1 to 28");
+      assert(message { try PlainDate.ymd(2023, 13, 1) } == "month out of range: 1 to 12");
       assert(!date(-5i64, 3, 1).equals(date(5i64, 3, 1)));
       assert(!date(5i64, 3, 1).equals(date(5i64, 3, 2)));
+    }
+
+Days, months, and years add on the calendar. A month or a year later
+keeps the day, or, past the month's end, takes its last day, as JS
+Temporal's `constrain` and java.time do: a month after January 31st is
+February 28th or 29th.
+
+    test("date arithmetic") {
+      let d = date(2026i64, 12, 31);
+      let text(p: PlainDate): String { p.toString() }
+      assert(text(d.plusDays(1) orelse panic()) == "2027-01-01");
+      assert(text(d.plusDays(-1) orelse panic()) == "2026-12-30");
+      assert(text(d.plusDays(0) orelse panic()) == "2026-12-31");
+      assert(text(date(2024i64, 1, 1).plusDays(60) orelse panic()) == "2024-03-01");
+      assert(text(d.plusDays(2_147_483_647) orelse panic()) == "+5881637-07-10");
+      assert(text(d.plusDays(-2_147_483_647 - 1) orelse panic()) == "-5877584-06-21");
+      assert(text(date(2026i64, 1, 31).plusMonths(1) orelse panic()) == "2026-02-28");
+      assert(text(date(2024i64, 1, 31).plusMonths(1) orelse panic()) == "2024-02-29");
+      assert(text(date(2026i64, 3, 31).plusMonths(-1) orelse panic()) == "2026-02-28");
+      assert(text(date(2026i64, 12, 15).plusMonths(1) orelse panic()) == "2027-01-15");
+      assert(text(date(2026i64, 1, 15).plusMonths(-1) orelse panic()) == "2025-12-15");
+      assert(text(date(2026i64, 5, 31).plusMonths(13) orelse panic()) == "2027-06-30");
+      assert(text(date(0i64, 1, 1).plusMonths(-1) orelse panic()) == "-000001-12-01");
+      assert(text(d.plusMonths(2_147_483_647) orelse panic()) == "+178958997-07-31");
+      assert(text(date(2026i64, 1, 31).plusMonths(-2_147_483_647 - 1) orelse panic()) == "-178954945-05-31");
+      assert(text(date(2024i64, 2, 29).plusYears(1) orelse panic()) == "2025-02-28");
+      assert(text(date(2024i64, 2, 29).plusYears(4) orelse panic()) == "2028-02-29");
+      assert(text(date(2024i64, 2, 29).plusYears(-2024) orelse panic()) == "0000-02-29");
+      assert(text(date(2026i64, 7, 4).plusYears(2_147_483_647) orelse panic()) == "+2147485673-07-04");
+      let range = "date out of range: years -100000000000 to 100000000000";
+      let last = date(100_000_000_000i64, 12, 31);
+      let first = date(-100_000_000_000i64, 1, 1);
+      assert(message { try last.plusDays(1) } == range);
+      assert(message { try first.plusDays(-1) } == range);
+      assert(message { try last.plusMonths(1) } == range);
+      assert(message { try first.plusMonths(-1) } == range);
+      assert(message { try last.plusYears(1) } == range);
+      assert(message { try first.plusYears(-1) } == range);
+      assert(text(last.plusDays(-1) orelse panic()) == "+100000000000-12-30");
     }
 
 std's dates convert both ways, and only years 1 to 9999 go back.

@@ -60,12 +60,17 @@ Built and tested on all seven backends, plus Temper's interpreter, Lua
   the tz database 2026f, all 345 zones and 253 links with full
   history, packed by `scripts/tzdb.py` (113 KB of source); `TimeZone`
   (`fromId`, `fromOffset`, `offsetAt`, `abbreviationAt`,
-  `possibleInstants`, `instantOf`), `Disambiguation`, and
-  `ZonedDateTime` (instant, zone, date-time, offset, abbreviation, and
-  RFC 9557 text out). Before a zone's first transition, its first
-  offset (local mean time); after its last, its POSIX rule, to the end
-  of the range. Checked against Python's `zoneinfo` on the same data
-  (`tzdb-oracle.temper.md`, generated).
+  `possibleInstants`, `instantOf`, `nextTransition`,
+  `previousTransition`), `Disambiguation`, and `ZonedDateTime`
+  (instant, zone, date-time, offset, abbreviation; RFC 9557 text both
+  ways and JSON, `compare` and `equals`, exact and calendar
+  arithmetic). Before a zone's first transition, its first offset
+  (local mean time); after its last, its POSIX rule, to the end of the
+  range. Checked against Python's `zoneinfo` on the same data
+  (`tzdb-oracle.temper.md`, generated), transitions included.
+- **Date arithmetic:** `plusDays`, `plusMonths`, and `plusYears` on
+  `PlainDate` and `PlainDateTime`, taking the month's last day past
+  its end.
 
 ## Decisions
 
@@ -117,8 +122,8 @@ Built and tested on all seven backends, plus Temper's interpreter, Lua
    and java.time's where Temporal has none (`OffsetDateTime`,
    `UtcOffset` for `ZoneOffset`); amounts are plural (`seconds`,
    `nanos`, as protobuf) and civil fields singular (`hour`,
-   `nanosecond`). Factories are `fromHours` and `fromFields`, since
-   `of` isn't a usable method name in Temper.
+   `nanosecond`). Factories are `fromHours`, `ymd`, and `ymdHms` (see
+   decision 13).
 10. **Breaking changes are fine before 1.0** "if that makes things
     cleaner" (Tom); details, such as how Solstia re-exports types std
     adopts, can wait.
@@ -133,10 +138,14 @@ Built and tested on all seven backends, plus Temper's interpreter, Lua
     table, if any, where not.
 13. **`Int` years in factories** (Tom, 2026-12-31: "ok to need to say
     2026i64", with helpers that don't): constructors take the fields'
-    own types (`new PlainDate(2026i64, 12, 31)`), and `fromFields`
-    takes an `Int` year (±2.1 billion), so common dates need no suffix:
-    `PlainDate.fromFields(2026, 12, 31)`,
-    `PlainDateTime.fromFields(2026, 12, 31, 9, 30)`. Temper's
+    own types (`new PlainDate(2026i64, 12, 31)`), and the factories
+    take an `Int` year (±2.1 billion), so common dates need no suffix:
+    `PlainDate.ymd(2026, 12, 31)`, and
+    `PlainDateTime.ymdHms(2026, 12, 31, 9, 30)`, whose hour and minute
+    are needed and second and nanosecond not (Tom, 2026-12-31: `ymd`,
+    and `ymdHms` in two word sections). `of` can't be a name: it's a
+    Temper infix operator, and a static member named `of` is "Not
+    supported yet"; `from` would be `from_` in Python. Temper's
     `@overload` would give the two forms different names in every
     backend (`fromFieldsInt`, `from_fields_int64`), and C++, C#, Java,
     Python, Rust, and Lua callers can already pass a plain `2026` to
@@ -148,6 +157,40 @@ Built and tested on all seven backends, plus Temper's interpreter, Lua
     takes the earlier instant; `earlier`, `later`, and `reject` say
     otherwise. Zone ids match exactly (Temporal ignores case), and a
     link keeps its own id, as in Temporal and java.time.
+15. **Reading RFC 9557** as JS Temporal's `ZonedDateTime.from` does by
+    default: an offset the zone doesn't have at that wall time is an
+    error (Temporal's `offset: 'reject'`; its `use`, `ignore`, and
+    `prefer` are left out until wanted), and it picks the instant in an
+    overlap; an offset to the minute matches the zone's rounded, as
+    Temporal writes offsets; `Z` (and `-00:00`) gives the instant
+    exactly; with no offset, a `Disambiguation`. Only the ISO calendar
+    annotation is read; other elective annotations are ignored, and
+    critical ones are errors, as RFC 9557 asks.
+16. **Zoned order and equality:** `compare` by instant, then by zone
+    id in code-point order (Temper's `<=>` on strings), so `equals` (the
+    same instant and zone id) is exactly `compare` giving 0, as
+    decision 8 has it. JS Temporal's `compare` looks at the instant
+    only, though its `equals` also wants the same zone.
+17. **Zoned arithmetic** as JS Temporal's: days, months, and years on
+    the wall time, then read in the zone with a `Disambiguation`
+    (default `compatible`; java.time keeps the old offset where it
+    can), and `Duration`s on the instant. Amounts are `Int`s, as the
+    factories' years (±5.8 million years of days); months and years
+    take the month's last day past its end (Temporal's `constrain`, and
+    java.time's). Periods, combining them, and rejecting at month ends
+    wait for phase 3.
+18. **Transitions** are changes of offset, as Temporal's
+    `getTimeZoneTransition` and java.time's `nextTransition` count them:
+    `nextTransition(instant)` is the first after it, and
+    `previousTransition(instant)` the last before it, or null. A change
+    of abbreviation alone isn't one.
+19. **Visibility:** written as if every backend keeps private
+    constructors private (Tom, 2026-12-31), so `TimeZone` and its
+    `ZoneRule` have private ones. At the pinned compiler, C# makes them
+    public (t300, fixed by Temper's #733), and a public constructor
+    can't take the internal `ZoneRule` (CS0051). So for now `TimeZone`'s
+    constructor takes the rule's encoded text and reads the `ZoneRule`
+    itself; once the pin includes #733, it can take the `ZoneRule`.
 
 ## Toward std/temporal
 
@@ -188,13 +231,9 @@ it may part ways with std where their goals differ (Tom, 2026-12-31):
 
 ## Later phases
 
-2. **Zones.** Built: the generator, tables, `TimeZone`, gaps and
-   folds, and `ZonedDateTime` with RFC 9557 text out. Left: reading
-   RFC 9557 (`2026-12-31T09:00:00-05:00[Europe/Berlin]`, with its
-   offset checked against the zone's) and JSON for `ZonedDateTime`,
-   its `compare` and `equals` (by instant, then id; Temper has no
-   string order yet), zoned arithmetic (a day later at the same wall
-   time), a zone's next and previous transitions, a zone provider
+2. **Zones.** Built: the generator, tables, `TimeZone` with its
+   transitions, gaps and folds, and `ZonedDateTime` with RFC 9557 text
+   both ways, JSON, order, and arithmetic. Left: a zone provider
    interface with host providers where hosts have a database, and
    whether `fromId` ignores case. Celvet, a Temper CEL library, then
    uses Solstia's zones. Site: a parser playground and a DST-gap
